@@ -11,8 +11,6 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
-from elftools.elf.elffile import ELFFile
-
 HERE = Path(__file__).resolve().parent
 OUT = HERE.parents[3] / "core/src/fw/gr4v121/aspect/filmedge-code.ts"
 FREETYPE = "freetype-2.15.0"
@@ -63,6 +61,8 @@ def render_sources(ft):
 
 
 def linked_image(cc, objects, directory, origin):
+    from elftools.elf.elffile import ELFFile
+
     linker = directory / f"film135_{origin:x}.ld"
     linker.write_text(f"IMAGE_BASE = {origin:#x};\n" + (HERE / "asset.ld").read_text())
     elf = linker.with_suffix(".elf")

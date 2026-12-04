@@ -253,7 +253,7 @@ export function drawShadeIcon(opacity: number): Uint8Array {
   return px;
 }
 
-function addIcons(patch: Patch, iconbin: Uint8Array, icons: readonly { id: number; w: number; h: number; px: Uint8Array }[]): Uint8Array {
+export function addMenuIcons(patch: Patch, iconbin: Uint8Array, icons: readonly { id: number; w: number; h: number; px: Uint8Array }[]): Uint8Array {
   if (icons.length === 0) return iconbin;
   const parts: Uint8Array[] = [iconbin];
   let length = iconbin.length;
@@ -314,7 +314,7 @@ export function installViewAssets(patch: Patch, iconbin: Uint8Array, o: ViewMenu
     widenTextRows(patch, Math.max(...texts.map((t) => t.id)));
     installTexts(patch, texts);
   }
-  return addIcons(patch, iconbin, icons);
+  return addMenuIcons(patch, iconbin, icons);
 }
 
 // --------------------------------------------------------------------------------------------

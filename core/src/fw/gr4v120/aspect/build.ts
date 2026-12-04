@@ -1341,7 +1341,7 @@ function installExtensionsInner(rtos: Uint8Array, iconbin: Uint8Array, ratios: r
   if (shutdown) icons = installShutdownMenu(patch, icons, shutdown.pictures, shutdown.factory);
   // After every other addition that copies the submenu or list table.
   if (features.directFlash) icons = installDirectFlashMenu(patch, icons);
-  if (filmMenu) installFilmEdgeMenu(patch, filmMenu);
+  if (filmMenu) icons = installFilmEdgeMenu(patch, filmMenu, icons);
   // The HDR line's list: after the additions that copy the list table first.
   if (features.hdrGainMap) installHdrMenu(patch, HDR_SWITCH_BYTE);
   if (lineOpts) installExposurePreviewLists(patch, lineOpts);

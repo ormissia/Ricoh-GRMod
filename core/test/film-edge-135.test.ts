@@ -9,6 +9,7 @@ import * as gr4v121 from '../src/fw/gr4v121';
 import { branchWord } from '../src/fw/gr4v120/aspect/arm';
 import { filmEdgeLists } from '../src/fw/gr4v120/aspect/filmedge-menu';
 import { FILMEDGE_CATALOG } from '../src/fw/gr4v121/aspect/filmedge-catalog';
+import { FILM_PREVIEW_WIDTH, FILM_PREVIEW_HEIGHT, filmEdgePreviewIndex, filmEdgePreviewRgba } from '../src/fw/gr4v121/aspect/filmedge-previews';
 import { filmEdgeChoices } from '../src/fw/gr4v121/aspect/filmedge-selection';
 import { filmEdgeCaptureBank } from '../src/fw/gr4v121/aspect/filmedge-stocks';
 
@@ -61,6 +62,18 @@ it.each([1, 20, 21, 42, 85, 121])('keeps %i imported stocks in order on each ava
 it('offers only 135 when the selected stocks have no 120 edge', () => {
   const choices = filmEdgeChoices([FILMEDGE_CATALOG.find((s) => !s.supports120)!.id]);
   expect(filmEdgeLists(choices)).toEqual({ formats: [0], stocks: [choices, []] });
+});
+
+it('provides a menu sample for each stock and gauge listed by the camera', () => {
+  for (const [i, stock] of FILMEDGE_CATALOG.entries()) {
+    expect(filmEdgePreviewIndex(i + 1, false)).toBeGreaterThanOrEqual(0);
+    expect(filmEdgePreviewIndex(i + 1, true) >= 0).toBe(stock.supports120);
+  }
+  const [portra] = filmEdgeChoices(['kodak_portra_400']);
+  const samples = [false, true].map(medium => filmEdgePreviewRgba(filmEdgePreviewIndex(portra, medium)));
+  expect(samples[0]).toHaveLength(FILM_PREVIEW_WIDTH * FILM_PREVIEW_HEIGHT * 4);
+  expect(samples[1]).toHaveLength(samples[0].length);
+  expect(Buffer.from(samples[0]).equals(samples[1])).toBe(false);
 });
 
 it.each([[], ['unknown'], ['kodak_portra_endura'], [three[0], three[0]], new Array(122).fill(three[0])])(

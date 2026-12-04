@@ -2,9 +2,13 @@
 import { adr } from '../target';
 import { FILMEDGE_CATALOG } from '../../gr4v121/aspect/filmedge-catalog';
 import { FILM_MENU_CODE, FILM_MENU_EXPORTS } from '../../gr4v121/aspect/filmedge-menu-code';
+import { FILM_PREVIEW_WIDTH, FILM_PREVIEW_HEIGHT, filmEdgePreviewIndex, filmEdgePreviewRgba } from '../../gr4v121/aspect/filmedge-previews';
 import { FirmwareError } from '../../types';
+import { SHUTDOWN_PICTURE_ID } from './shutdown';
 import { assembleWords, branchTarget, branchWord, movImmediate, movWord } from './arm';
-import { Patch, expectWord, u32le, widenTextRows } from './build';
+import { ICON_CATALOG, Patch, expectWord, u16le, u32le, widenTextRows } from './build';
+import { BATTERY_ICON_ID } from './battery';
+import { addMenuIcons } from './viewmenu';
 import {
   LIST_CONTROLLER_ID, SUBMENU_CONTROLLER_ID, TEXT_OFF, TOP_SET_TITLE, addListRecords, addSubmenuRecord,
   hookControllerFactory, installTexts, listTemplate, submenuTemplate, type StillLine,
@@ -50,34 +54,106 @@ export function filmEdgeMenu(patch: Patch, choices: number[]) {
   const banks = stocks.map((rows) => patch.append(Uint8Array.from(rows), 4));
   const supported = patch.append(membership, 4);
   // The final installer fills the state pointer's RAM address after the other features reserve their storage.
-  const context = patch.append(u32le([0, ...banks, ...stocks.map((rows) => rows.length), supported]), 4);
+  const context = patch.append(u32le([0, ...banks, ...stocks.map((rows) => rows.length), supported, 0, 0, TITLE, STOCK]), 4);
   const code = patch.append(Uint8Array.from(atob(FILM_MENU_CODE), (s) => s.charCodeAt(0)), 16);
   const callback = (name: keyof typeof FILM_MENU_EXPORTS, reg: string) =>
     arm(patch, `${load(reg, context)}; b #${code + FILM_MENU_EXPORTS[name]}`);
   const read = callback('fm_read', 'r0'), counters = callback('fm_counters', 'r0');
-  const format = callback('fm_format', 'r0'), count = callback('fm_stock_count', 'r0');
-  const stockAt = callback('fm_stock_at', 'r1'), remembered = callback('fm_remembered', 'r0');
+  const format = callback('fm_format', 'r0');
   const choose = callback('fm_choose', 'r2'), save = callback('fm_save', 'r0');
   const stockText = arm(patch, `push {r4, lr}; bl #${read}; cmp r0, #0; mov r0, r0, lsr #1
     movwne r1, #${TITLE}; addne r0, r1, r0; moveq r0, #${TEXT_OFF}; pop {r4, pc}`);
   const draw = arm(patch, `push {r4, lr}; mov r4, r1; bl #${stockText}; mov r1, r0; mov r0, r4
     bl #${TOP_VALUE}; mov r0, r4; movw r1, #${TITLE}; pop {r4, lr}; b #${TOP_SET_TITLE}`);
   const line: StillLine = { id: FILMEDGE_MENU_ID, after: null, draw, hdfOnly: true };
-  return { choices, formats, context, read, counters, format, count, stockAt, stockText, remembered, choose, save, line };
+  return { choices, formats, stocks, context, code, read, counters, format, stockText, choose, save, line };
 }
 
 type FilmMenu = ReturnType<typeof filmEdgeMenu>;
 
-/** A single ScrollListView serves the native select records. Its constructor normally reserves only
- * the maximum of the original 126 records. Each selected record still controls its visible row count. */
-function reserveRows(p: Patch, count: number): void {
-  const call = 0x531dd354, longest = 0x531d8d48;
-  expectWord(p, call, branchWord(call, longest, 14, true));
-  const sized = arm(p, `push {r4, lr}; bl #${longest}; cmp r0, #${count}; movlo r0, #${count}; pop {r4, pc}`);
-  p.setWord(call, branchWord(call, sized, 14, true), 'film stock selector row capacity');
+function addFilmPreviews(p: Patch, iconbin: Uint8Array, m: FilmMenu): Uint8Array {
+  const images = new Map<number, { id: number; w: number; h: number; px: Uint8Array }>();
+  // Ratio, flash and shutdown icons may already occupy slots below the battery icons.
+  let next = 800;
+  m.stocks.forEach((choices, format) => {
+    if (!choices.length) return;
+    const ids = choices.map(choice => {
+      const index = filmEdgePreviewIndex(choice, format === 1);
+      let image = images.get(index);
+      if (!image) {
+        while (next < BATTERY_ICON_ID && p.word(ICON_CATALOG + next * 4) !== 0) next++;
+        if (next >= BATTERY_ICON_ID) throw new FirmwareError('no-space', 'No icon slot for the film border preview');
+        image = { id: next++, w: FILM_PREVIEW_WIDTH, h: FILM_PREVIEW_HEIGHT, px: filmEdgePreviewRgba(index) };
+        images.set(index, image);
+      }
+      return image.id;
+    });
+    p.setWord(m.context + 24 + 4 * format, p.append(u16le(ids), 4), 'film stock preview icons in row order');
+  });
+  return addMenuIcons(p, iconbin, [...images.values()]);
 }
 
-export function installFilmEdgeMenu(p: Patch, m: FilmMenu): void {
+function installStockPreview(p: Patch, m: FilmMenu): void {
+  const endScreen = 0x020000c4, initRows = 0x53225c9c, listInit = 0x5359453c;
+  const rowsAt = 0x53225c5c, existingRows = p.word(rowsAt) & 0xff;
+  expectWord(p, rowsAt, 0xe3a02000 | existingRows);
+  expectWord(p, initRows, branchWord(initRows, listInit, 14, true));
+  if (m.choices.length > existingRows) {
+    const types = p.append(new Uint8Array(m.choices.length).fill(0x15), 4);
+    const init = arm(p, `${load('r1', types)}; mov r2, #${m.choices.length}; b #${listInit}`);
+    p.setWord(initRows, branchWord(initRows, init, 14, true), 'End Screen list: capacity for selected films');
+  }
+
+  // The native End Screen controller owns the graphic, scrolling list, focus callback and OK/Back buttons.
+  // Its power-off picture mode may already have installed handlers on these same entry points.
+  const refresh = 0x5322619c, mode = `${load('ip', m.context)}; ldr ip, [ip]; ldr ip, [ip, #4]; cmp ip, #0`;
+  const handlers = [
+    [refresh, 0xe1a0c00d, 'mov ip, sp', 1, FILM_MENU_EXPORTS.fm_preview_refresh],
+    [0x53226254, 0xe1a0c00d, 'mov ip, sp', 1, FILM_MENU_EXPORTS.fm_preview_footer],
+    [0x5322605c, 0xe5900168, 'ldr r0, [r0, #0x168]', 1, FILM_MENU_EXPORTS.fm_preview_confirm],
+    [0x53226010, 0xe1a0c00d, 'mov ip, sp', 2, FILM_MENU_EXPORTS.fm_preview_down],
+  ] as const;
+  for (const [site, first, instruction, reg, offset] of handlers) {
+    const before = p.word(site);
+    if (before !== first && before >>> 24 !== 0xea) throw new FirmwareError('unexpected-layout', 'End Screen controller callback');
+    const next = before === first ? `${instruction}; b #${site + 4}` : `b #${branchTarget(site, before)}`;
+    let restore = '';
+    if (site === refresh) {
+      // The picture module restores its own title and rows. The unmodified controller assumes two rows for life.
+      const rowsAndTitle = before === first
+        ? 'ldr r0, [r4, #0x168]; mov r1, #2; bl #0x53594dd4; ldr r0, [r4, #0x15c]; movw r1, #743; bl #0x535a2ea4' : '';
+      restore = `push {r4, lr}; mov r4, r0; bl #${m.code + FILM_MENU_EXPORTS.fm_preview_restore}
+        ${rowsAndTitle}; mov r0, r4; pop {r4, lr}`;
+    }
+    const handler = arm(p, `${mode}; beq previous; ${load(`r${reg}`, m.context)}; b #${m.code + offset}
+      previous: ${restore}; ${next}`);
+    p.setWord(site, branchWord(site, handler), 'End Screen: film stock selector');
+  }
+
+  const keys = [0x532568dc, 0x53257ea8];
+  const before = p.word(keys[0]);
+  if (before >>> 24 !== 0xeb) throw new FirmwareError('unexpected-layout', 'End Screen key map');
+  const currentId = branchTarget(keys[0], before);
+  const keyMap = arm(p, `push {r4, lr}; bl #${currentId}; ${load('r4', STOCK_ID)}; cmp r0, r4
+    movweq r0, #${endScreen & 65535}; movteq r0, #${endScreen >>> 16}; pop {r4, pc}`);
+  for (const site of keys) {
+    expectWord(p, site, branchWord(site, currentId, 14, true));
+    p.setWord(site, branchWord(site, keyMap, 14, true), 'film stock list: End Screen keys');
+  }
+
+  hookControllerFactory(p, `${load('ip', FILMEDGE_MENU_ID)}; cmp r1, ip
+    movweq r1, #${SUBMENU_CONTROLLER_ID & 65535}; movteq r1, #${SUBMENU_CONTROLLER_ID >>> 16}; beq prior
+    ${load('ip', FORMAT_ID)}; cmp r1, ip
+    movweq r1, #${LIST_CONTROLLER_ID & 65535}; movteq r1, #${LIST_CONTROLLER_ID >>> 16}; beq prior
+    add ip, ip, #1; cmp r1, ip; bne other
+    ${load('r1', endScreen)}; mov ip, #1; b mode
+    other: ${load('ip', endScreen)}; cmp r1, ip; beq original
+    ${load('ip', SHUTDOWN_PICTURE_ID)}; cmp r1, ip; bne prior
+    original: mov ip, #0
+    mode: ${load('r3', m.context)}; ldr r3, [r3]; str ip, [r3, #4]; b prior`, 'film border controllers');
+}
+
+export function installFilmEdgeMenu(p: Patch, m: FilmMenu, iconbin: Uint8Array): Uint8Array {
   const labels = [
     { id: TITLE, names: NAMES }, { id: FORMAT, names: FORMATS }, { id: STOCK, names: STOCKS },
     ...m.formats.map((f) => ({ id: FORMAT_NAMES + f, names: f ? '120' : '135' })),
@@ -85,7 +161,8 @@ export function installFilmEdgeMenu(p: Patch, m: FilmMenu): void {
   ];
   widenTextRows(p, Math.max(...labels.map((x) => x.id)));
   installTexts(p, labels);
-  reserveRows(p, m.choices.length);
+  const icons = addFilmPreviews(p, iconbin, m);
+  installStockPreview(p, m);
 
   const viewValue = (get: number, base: number) => arm(p, `push {r4, lr}; mov r4, r1; bl #${get}
     movw r1, #${base}; add r1, r1, r0; mov r0, r4; pop {r4, lr}; b #${SUB_VALUE}`);
@@ -105,31 +182,17 @@ export function installFilmEdgeMenu(p: Patch, m: FilmMenu): void {
   addSubmenuRecord(p, FILMEDGE_MENU_ID, sub, 'film border options');
 
   const selectFormat = arm(p, `mov r0, #1; b #${m.choose}`);
-  const selectStock = arm(p, `mov r0, #2; b #${m.choose}`);
   const showFormat = arm(p, `cmp r2, #${m.formats.length}; bxhs lr; mov r0, r1; movw r1, #${FORMAT_NAMES}
     add r1, r1, r2; b #${LIST_TEXT}`);
   const isFormat = arm(p, `push {r4, lr}; mov r4, r1; bl #${m.format}; cmp r0, r4; moveq r0, #1; movne r0, #0; pop {r4, pc}`);
-  const showStock = arm(p, `push {r4, lr}; mov r4, r1; mov r0, r2; bl #${m.stockAt}; cmp r0, #0; popeq {r4, pc}
-    movw r1, #${TITLE}; add r1, r1, r0; mov r0, r4; pop {r4, lr}; b #${LIST_TEXT}`);
-  const isStock = arm(p, `push {r4, lr}; mov r0, r1; bl #${m.stockAt}; cmp r0, #0; popeq {r4, pc}
-    mov r4, r0; bl #${m.remembered}; cmp r0, r4; moveq r0, #1; movne r0, #0; pop {r4, pc}`);
-  const lists = [
-    [FORMAT_ID, FORMAT, arm(p, `mov r0, #${m.formats.length}; bx lr`), showFormat, selectFormat, isFormat],
-    [STOCK_ID, STOCK, m.count, showStock, selectStock, isStock],
-  ];
-  addListRecords(p, lists.map(([id, title, count, draw, set, current]) => {
-    const record = listTemplate(p), v = new DataView(record.buffer);
-    v.setUint16(4, title, true);
-    for (const [offset, fn] of [[12, count], [20, draw], [36, set], [44, current]]) {
-      v.setUint32(offset, fn, true);
-      v.setUint32(offset + 4, 0, true);
-    }
-    return { id, record };
-  }), 'film format and stock lists');
-  hookControllerFactory(p, `${load('ip', FILMEDGE_MENU_ID)}; cmp r1, ip
-    movweq r1, #${SUBMENU_CONTROLLER_ID & 65535}; movteq r1, #${SUBMENU_CONTROLLER_ID >>> 16}; beq prior
-    ${load('ip', FORMAT_ID)}; sub ip, r1, ip; cmp ip, #1
-    movwls r1, #${LIST_CONTROLLER_ID & 65535}; movtls r1, #${LIST_CONTROLLER_ID >>> 16}; b prior`, 'film border controllers');
+  const record = listTemplate(p), v = new DataView(record.buffer);
+  v.setUint16(4, FORMAT, true);
+  const count = arm(p, `mov r0, #${m.formats.length}; bx lr`);
+  for (const [offset, fn] of [[12, count], [20, showFormat], [36, selectFormat], [44, isFormat]]) {
+    v.setUint32(offset, fn, true);
+    v.setUint32(offset + 4, 0, true);
+  }
+  addListRecords(p, [{ id: FORMAT_ID, record }], 'film format list');
 
   // Native OK and touch converge here with (controller, destination, current menu). Off is an action.
   const open = 0x531e417c, navigate = 0x5318408c, redrawRoot = 0x531e4478;
@@ -156,6 +219,7 @@ export function installFilmEdgeMenu(p: Patch, m: FilmMenu): void {
   else original = branchTarget(saveSite, before);
   const save = arm(p, `push {r4, lr}; bl #${original}; mov r4, r0; bl #${m.save}; mov r0, r4; pop {r4, pc}`);
   p.setWord(saveSite, branchWord(saveSite, save), 'film settings with original camera settings save');
+  return icons;
 }
 
 export function finishFilmEdgeSettings(p: Patch, menu: FilmMenu): void {

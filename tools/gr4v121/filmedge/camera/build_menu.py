@@ -16,11 +16,13 @@ EXPORTS = (
     "fm_read",
     "fm_counters",
     "fm_format",
-    "fm_stock_count",
-    "fm_stock_at",
-    "fm_remembered",
     "fm_save",
     "fm_choose",
+    "fm_preview_refresh",
+    "fm_preview_footer",
+    "fm_preview_confirm",
+    "fm_preview_down",
+    "fm_preview_restore",
 )
 OUT = HERE.parents[3] / "core/src/fw/gr4v121/aspect/filmedge-menu-code.ts"
 

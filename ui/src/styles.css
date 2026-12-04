@@ -462,7 +462,19 @@ html:lang(ja) .prop-label { width: 72px; }
 .film-stock-cover { flex: none; border-radius: 3px; }
 .film-stock-name { flex: 1; min-width: 0; }
 .film-stock-rank { min-width: 2ch; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.film-stock-columns li[data-preview] { background: var(--hover); }
+.film-stock-preview-space { min-height: 107px; margin-top: 12px; }
+.film-stock-preview b { font-size: 13px; }
+.film-stock-samples { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 20px; }
+.film-stock-samples figure { min-width: 0; margin: 0; }
+.film-stock-samples figcaption { font-size: 12px; color: var(--muted); }
+.film-stock-samples canvas { display: block; max-width: 100%; height: auto; }
 @media (max-width: 620px) { .film-stock-columns { grid-template-columns: 1fr; gap: 12px; } .film-stock-list, .film-stock-order { height: 21vh; } }
+@media (max-width: 620px) {
+  .film-stock-samples { grid-template-columns: 1fr; }
+  .film-stock-samples canvas { width: 100%; }
+  .film-stock-preview-space { min-height: 184px; }
+}
 .capsule-choice { margin-top: auto; padding-top: 2px; }
 .capsule-choice .seg { display: flex; width: 100%; }
 .capsule-choice .seg button { flex: 1; padding: 0 6px; white-space: nowrap; }

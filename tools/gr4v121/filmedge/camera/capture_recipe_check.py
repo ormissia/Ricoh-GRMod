@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Check that 1.21 film capture and Store select the shot sent by the stock recipe dispatcher.
+"""Check film capture, JPEG budgeting and Store on an App-exported GR IV HDF 1.21 RTOS.
 
 Run with a film-enabled App-exported RTOS. The existing camera simulator supplies the normal
 recipe and OS services. No image descriptors, JPEG pixels, or private owner keys are supplied.
@@ -24,16 +24,72 @@ def branch_target(cam, address, opcode):
     return address + 8 + 4 * (((word & 0xffffff) ^ 0x800000) - 0x800000)
 
 
+def loaded_address(cam, site):
+    def immediate(address):
+        word = cam.r32(address)
+        return ((word >> 4) & 0xf000) | (word & 0xfff)
+    return immediate(site) | immediate(site + 4) << 16
+
+
+def check_jpeg_sizes(cam, recipe, context, module):
+    cam.factory_settings()
+    shot = recipe.shoot
+    scratch = sim.OBJ + 0x3700000
+    geometry, model, view, settings, tile = (scratch + i for i in (0x20, 0x40, 0x80, 0xc0, 0x100))
+    cam.w32(cam.call(0x538f8bb0) + 0x14, geometry)
+    cam.w32(geometry, 0x54010d40)  # HDF ImageGeometry vtable.
+    cam.w32(cam.call(0x53242154, cam.call(0x53240cac)), model)
+    cam.w32(model + 4, 1)  # HDF board model.
+    cam.w32(tile + 0x18, view)
+    cam.w32(view, shot)
+    cam.w32(view + 4, shot)
+
+    # Use the first enabled stock in the export, as confirmed in the camera menu.
+    selection = cam.r32(context + 26 * 4)
+    menu = loaded_address(cam, selection)
+    gauge = 0 if cam.r32(menu + 12) else 1
+    stock = cam.r8(cam.r32(menu + 4 + gauge * 4))
+    cam.w32(cam.r32(menu), settings)
+    cam.w32(settings + 4, gauge | 0x100 | stock << (16 + 8 * gauge))
+    assert cam.call(selection) == 2 * stock + gauge
+    enable = cam.r32(context + 27 * 4)
+    if enable:
+        cam.w8(enable, cam.r8(enable) | 1)
+
+    sizes = ('L', 'M', 'S', 'XS')
+    dimensions = [(6192, 4128), (4944, 3296), (3504, 2336), (1920, 1280)]
+    crops = [(28, 0x3f800000), (35, 0x3fa04f89), (50, 0x3fe23119)]
+    results = {}
+    cam.call(0x538ad58c, scratch + 4)  # Native JPEG size calculator.
+    for minimum, (mm, magnification) in enumerate(crops):
+        cam.w32(shot + 0x7dc, magnification)
+        for requested in range(len(sizes)):
+            cam.w8(shot + 0x7e0, 0xff)
+            cam.call(0x53380698, tile, requested)  # Applies the JPEG size and the crop's minimum.
+            effective = cam.r8(shot + 0x7e0)
+            assert effective == max(minimum, requested)
+            cam.call(cam.r32(context + 45 * 4), shot, scratch, scratch + 2)
+            assert (cam.r16(scratch), cam.r16(scratch + 2)) == dimensions[effective]
+            ordinary = cam.call(0x5373737c, recipe.prop)
+            cam.call(0x53737450, recipe.prop)  # Budget the recipe's buffers, including its JPEG partition (kind 4).
+            extra = cam.call(0x537334c0, recipe.prop, 4) - ordinary
+            assert extra > 0, (mm, sizes[requested], sizes[effective], 'film border skipped')
+            cam.call(0x537370a0, recipe.prop, sim.IMG + 0xa000000)
+            capacity = cam.r32(recipe.prop + 0x138)
+            assert capacity == cam.call(0x538ada98, scratch + 4, shot) + extra
+            cam.call(module, context, 24, shot, 0)
+            results[f'{mm}mm {sizes[requested]}'] = {'effective': sizes[effective], 'extra_bytes': extra}
+    cam.call(0x538ad56c, scratch + 4)
+    return results
+
+
 def check(rtos):
     cam = sim.Cam(str(rtos))
     # Identify the product's film entry/context at the native single-photo budget adapter.
     budget = branch_target(cam, 0x537375a0, 0xeb)
     assert cam.r32(budget + 4) == 0xe3a01014, 'requires a film-enabled 1.21 RTOS'
     module = branch_target(cam, budget + 16, 0xea)
-    def immediate(address):
-        word = cam.r32(address)
-        return ((word >> 4) & 0xf000) | (word & 0xfff)
-    context = immediate(budget + 8) | immediate(budget + 12) << 16
+    context = loaded_address(cam, budget + 8)
     recipe = sim.Recipe(cam, 0, 6208, 4128, {0x7dc: (4, sim.f32(1))})
     cam.w8(recipe.params + 0xd, 0)
     cam.w8(recipe.params + 0xc, 1)
@@ -91,7 +147,8 @@ def check(rtos):
             'jpeg_inputs': [hex(i) for i in pictures], 'jpeg_outputs': [hex(i) for i in outputs],
             'capture_lookup': [(hex(off), hex(ptr)) for off, ptr in key_reads],
             'three_store_shooting_infos': [hex(p) for _, p in store_keys],
-            'capture_matches_recipe_shot': key_reads == [(0x34, photo)]}
+            'capture_matches_recipe_shot': key_reads == [(0x34, photo)],
+            'jpeg_sizes': check_jpeg_sizes(cam, recipe, context, module)}
 
 
 if __name__ == '__main__':

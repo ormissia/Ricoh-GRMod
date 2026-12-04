@@ -35,6 +35,7 @@ export const engine = {
   encode: (rgb: Uint8Array, model: CameraModel) => { const copy = rgb.slice(); return call<ShutdownImage>({ type: 'encode', rgb: copy.buffer, model }, [copy.buffer]); },
   /** A 720x480 RGB picture as a power-off picture file of the firmware (chosen in the camera's menu). */
   menuPicture: (rgb: Uint8Array) => { const copy = rgb.slice(); return call<Uint8Array>({ type: 'menuPicture', rgb: copy.buffer }, [copy.buffer]); },
+  filmEdgePreview: (stock: string) => call<{ width: number; height: number; strips: { format: 135 | 120; rgba: Uint8Array }[] }>({ type: 'filmEdgePreview', stock }),
   script: (model: CameraModel, count: number) => call<string>({ type: 'script', model, count }),
   /** What a firmware file is; the buffer is handed over to the worker. */
   inspect: (raw: Uint8Array) => call<FirmwareSummary>({ type: 'inspect', raw: raw.buffer }, [raw.buffer as ArrayBuffer]),

@@ -68,6 +68,88 @@ export function filmEdgeCaptureBank(stockIds: readonly string[] | undefined, med
 """
 
 
+
+PREVIEW_WIDTH = 320
+PREVIEW_HEIGHT = 60
+PREVIEW_GAP = 4
+
+
+def menu_renderer(output, cache):
+    from camera.build_asset import freetype_sources, render_flags, render_sources
+
+    ft = freetype_sources(output, cache)
+    executable = output / "menu-swatch"
+    subprocess.run(["cc", "-O2", "-Wl,-dead_strip", *render_flags(ft), HERE / "menu_swatch.c", *render_sources(ft),
+                    "-lm", "-o", executable], check=True)
+    return executable
+
+
+def menu_swatch(executable, source, gauge):
+    # At this scale the narrow 120 rebate still has a 20-pixel band. Sample
+    # several print periods to find a window containing ink, including on 120.
+    scan = 3 * PREVIEW_WIDTH
+    rgb = subprocess.check_output([executable, source, str(scan), "448" if gauge == 120 else "122"])
+    band, remainder = divmod(len(rgb), 6 * scan)
+    if remainder or band <= 0 or 2 * band + PREVIEW_GAP > PREVIEW_HEIGHT:
+        raise ValueError(f"{source}: unexpected rendered band height {band}")
+    columns = [0] * scan
+    for i in range(0, len(rgb), 3):
+        if 48 < max(rgb[i:i + 3]) < 235:  # printed ink, excluding the clear 135 perforations
+            columns[(i // 3) % scan] += 1
+    prefix = [0]
+    for n in columns:
+        prefix.append(prefix[-1] + n)
+
+    def score(x):
+        right = x + PREVIEW_WIDTH
+        marks = prefix[right] - prefix[x]
+        cut = sum(columns[x:x + 2]) + sum(columns[right - 2:right])
+        return marks - 12 * cut, -abs((scan - PREVIEW_WIDTH) // 2 - x)
+
+    start = max(range(scan - PREVIEW_WIDTH + 1), key=score)
+    result = bytearray(PREVIEW_WIDTH * PREVIEW_HEIGHT * 4)
+    inset = (PREVIEW_HEIGHT - (2 * band + PREVIEW_GAP)) // 2
+    for row in range(2 * band):
+        pos = (row * scan + start) * 3
+        src = rgb[pos:pos + PREVIEW_WIDTH * 3]
+        y = inset + row + (PREVIEW_GAP if row >= band else 0)
+        dst = memoryview(result)[y * PREVIEW_WIDTH * 4:(y + 1) * PREVIEW_WIDTH * 4]
+        for channel in range(3):
+            dst[channel::4] = src[channel::3]
+        dst[3::4] = b'\xff' * PREVIEW_WIDTH
+    return bytes(result)
+
+
+def package_previews(executable, profiles, destination, stocks):
+    previews = {}
+    indices = {135: [], 120: []}
+    for stock_id, stock in stocks:
+        for gauge, slots in indices.items():
+            if gauge == 120 and not stock["supports120"]:
+                slots.append(-1)
+                continue
+            rgba = menu_swatch(executable, profiles / f"{stock_id}.g{gauge}", gauge)
+            slots.append(previews.setdefault(rgba, len(previews)))
+    output = [HEADER, "import { unzlibSync } from 'fflate';", "",
+              f"export const FILM_PREVIEW_WIDTH = {PREVIEW_WIDTH};",
+              f"export const FILM_PREVIEW_HEIGHT = {PREVIEW_HEIGHT};", "",
+              "const swatches: readonly string[] = ["]
+    for rgba in previews:
+        packed = base64.b64encode(zlib.compress(rgba, 9)).decode()
+        output.append(f'  "{packed}",')
+    output.extend(["];", f"const cards135: readonly number[] = {json.dumps(indices[135])};",
+                   f"const cards120: readonly number[] = {json.dumps(indices[120])};", """
+export function filmEdgePreviewIndex(choice: number, medium: boolean): number {
+  return (medium ? cards120 : cards135)[choice - 1] ?? -1;
+}
+
+export function filmEdgePreviewRgba(index: number): Uint8Array {
+  return unzlibSync(Uint8Array.from(atob(swatches[index]), (c) => c.charCodeAt(0)));
+}
+"""])
+    (destination / "filmedge-previews.ts").write_text("\n".join(output))
+
+
 def package(profiles, destination):
     manifest = json.loads((profiles / "profiles.json").read_text())
     if not manifest:
@@ -79,7 +161,8 @@ def package(profiles, destination):
     pages = {}
     indices = {135: [], 120: []}
     # Each one-based position is a camera settings ID, shared by both gauges.
-    for stock_id, stock in sorted(manifest.items(), key=lambda entry: (entry[1]["stock"].casefold(), entry[0])):
+    stocks = sorted(manifest.items(), key=lambda entry: (entry[1]["stock"].casefold(), entry[0]))
+    for stock_id, stock in stocks:
         medium = stock["supports120"]
         catalog.append(
             f"  {{ id: {json.dumps(stock_id)}, name: {json.dumps(stock['stock'])}, supports120: {json.dumps(medium)} }},"
@@ -110,6 +193,9 @@ def package(profiles, destination):
         BANK,
     ])
     destination.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temporary:
+        renderer = menu_renderer(Path(temporary), profiles / ".sources")
+        package_previews(renderer, profiles, destination, stocks)
     (destination / "filmedge-catalog.ts").write_text("\n".join(catalog))
     (destination / "filmedge-stocks.ts").write_text("\n".join(source))
     print(f"Packaged {len(manifest)} 135 and {sum(s['supports120'] for s in manifest.values())} regular 120 stocks")

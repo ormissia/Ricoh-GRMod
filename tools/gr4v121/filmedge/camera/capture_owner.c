@@ -28,7 +28,8 @@ static Gr135CaptureOwner *reserve(Gr135Bridge *b, const void *shot) {
 static uint32_t make_plan(Gr135ShotPlan *out, const Gr135NativeBudget *n, void *recipe, const void *shot,
                           unsigned selection, Gr135Bytes bank, uint32_t original) {
     *out = (Gr135ShotPlan){.recipe = recipe};
-    if (!selection || ((const uint8_t *)shot)[0x7e0] != 0)
+    /* ShootingInfo carries the effective JPEG size (L/M/S/XS), including the 35/50 mm crop limit. */
+    if (!selection || ((const uint8_t *)shot)[0x7e0] > 3)
         return original;
     uint16_t w = 0, h = 0;
     n->source_dimensions(shot, &w, &h);

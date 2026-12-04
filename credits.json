@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-11-25",
+  "updated": "2026-12-04",
   "sections": [
     {
       "title": { "zh": "代码贡献", "en": "Code" },
@@ -37,6 +37,7 @@
         { "name": "radium-wang/ricoh-gr4-firmware-analysis-and-feature-expansion", "url": "https://github.com/radium-wang/ricoh-gr4-firmware-analysis-and-feature-expansion" },
         { "name": "DoYitNow/gr-custom-tool", "url": "https://github.com/DoYitNow/gr-custom-tool" },
         { "name": "DPReview", "note": { "zh": "样张", "en": "Sample picture" } },
+        { "name": "Wuitt · 小陳foto · 风览", "url": "https://www.wuitt.com/zh/cover", "note": { "zh": "胶卷列表的方形封面", "en": "Square film covers in the film picker" } },
         { "name": "Barlow Condensed", "note": { "zh": "图标字体", "en": "Icon font" } }
       ]
     }
