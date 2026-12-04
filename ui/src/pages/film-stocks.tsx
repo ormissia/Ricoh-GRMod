@@ -6,6 +6,14 @@ import { FILMEDGE_CATALOG, filmEdgeStockName } from '../film-edge';
 import { t } from '../i18n';
 import { setFilmEdge135Stocks, useStore } from '../store';
 
+const covers = import.meta.glob<string>('../assets/film-covers/*.jpg', { eager: true, import: 'default' });
+
+function FilmStockCover({ id }: { id: string }) {
+  const stock = id === 'kodak_portra_800_push1' || id === 'kodak_portra_800_push2' ? 'kodak_portra_800' : id;
+  const src = covers[`../assets/film-covers/${stock}.jpg`];
+  return src ? <img className="film-stock-cover" src={src} alt="" width={28} height={28} draggable={false} /> : null;
+}
+
 export function FilmStocks() {
   const ids = useStore((s) => s.filmEdge135Stocks);
   const [open, setOpen] = useState(false);
@@ -48,6 +56,7 @@ export function FilmStocks() {
               <button className="btn small" disabled={ids.length === FILMEDGE_CATALOG.length} onClick={() => setFilmEdge135Stocks([...ids, ...FILMEDGE_CATALOG.map((s) => s.id).filter((id) => !selected.has(id))])}>{t('copiesAll')} ({FILMEDGE_CATALOG.length})</button></div>
             <ul className="film-stock-list">{stocks.map(({ id, name, supports120 }) => <li key={id}><label>
               <input type="checkbox" checked={selected.has(id)} onChange={() => toggle(id)} />
+              <FilmStockCover id={id} />
               <span className="film-stock-name">{name}</span><small className="muted">{supports120 ? '135 / 120' : '135'}</small>
             </label></li>)}
               {!stocks.length && <li className="small muted">{t('filmEdgeNoMatch')}</li>}
@@ -60,7 +69,7 @@ export function FilmStocks() {
               return <li key={id} draggable onDragStart={(e) => { e.dataTransfer.setData('application/x-grmod-film-stock', id); e.dataTransfer.effectAllowed = 'move'; }}
                 onDragOver={(e) => { if (e.dataTransfer.types.includes('application/x-grmod-film-stock')) e.preventDefault(); }}
                 onDrop={(e) => { e.preventDefault(); move(e.dataTransfer.getData('application/x-grmod-film-stock'), i); }}>
-                <span className="film-stock-rank" aria-hidden>{i + 1}</span><span className="film-stock-name">{name}</span>
+                <span className="film-stock-rank" aria-hidden>{i + 1}</span><FilmStockCover id={id} /><span className="film-stock-name">{name}</span>
                 <button type="button" className="btn ghost icon-only small" disabled={!i} aria-label={`${t('lookOrderUp')} · ${name}`} title={t('lookOrderUp')} onClick={() => move(id, i - 1)}>{Ico.up}</button>
                 <button type="button" className="btn ghost icon-only small" disabled={i + 1 === ids.length} aria-label={`${t('lookOrderDown')} · ${name}`} title={t('lookOrderDown')} onClick={() => move(id, i + 1)}>{Ico.down}</button>
                 <button type="button" className="btn ghost icon-only small" aria-label={`${t('remove')} · ${name}`} title={t('remove')} onClick={() => toggle(id)}>{Ico.x}</button>

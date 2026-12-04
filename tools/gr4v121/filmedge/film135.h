@@ -7,6 +7,15 @@
 #include FT_FREETYPE_H
 
 enum { STRIP_HEIGHT = 32 };
+enum { FILM_BASE_R = 14, FILM_BASE_G = 11, FILM_BASE_B = 9 };
+
+static inline int film_base_grain(unsigned x, unsigned y) {
+    uint32_t n = x * 0x9e3779b9u + y * 0x85ebca6bu;
+    n ^= n >> 16;
+    n *= 0x21f0aaadu;
+    return (int)(n >> 30) - (int)((n >> 29) & 1) - 1;
+}
+
 typedef struct {
     void *user;
     void *(*alloc)(void *user, size_t bytes);
@@ -33,7 +42,7 @@ typedef struct {
     uint16_t contours, points;
 } FilmShape;
 
-int film135_page_layout(Film135 *f, const uint8_t geometry[32], int width, int height);
+int film135_page_layout(Film135 *f, unsigned gauge, const uint8_t geometry[32], int width, int height);
 int film135_append_shapes(Film135 *f, uint32_t color, const FilmShape *shapes, unsigned count,
                           unsigned contours, unsigned points);
 int film135_open_strips(Film135 *f);

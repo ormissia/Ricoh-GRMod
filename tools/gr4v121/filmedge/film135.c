@@ -17,21 +17,27 @@ static uint32_t u32(const uint8_t *p) {
     return u16(p) | ((uint32_t)u16(p + 2) << 16);
 }
 
-int film135_page_layout(Film135 *f, const uint8_t data[32], int width, int height) {
+int film135_page_layout(Film135 *f, unsigned gauge, const uint8_t data[32], int width, int height) {
     double along = (int32_t)u32(data) / 10000.0, across = (int32_t)u32(data + 4) / 10000.0;
     double film_mm = (int32_t)u32(data + 8) / 10000.0;
     if (width < 2 || (width & 1) || width > 32767 || height <= 0 || height > 65535 ||
         along <= 0 || across <= 0 || film_mm <= across) return 0;
     double scale = height / across;
-    double border = (film_mm - across) * scale / 2;
-    if (width + 2 * border > 32765 || height + 2 * border > 65533) return 0;
-    int thickness = 2 * (int)lround(border / 2);
-    if (!thickness) return 0;
-    f->left = f->top = thickness;
-    f->width = width + 2 * thickness; f->height = height + 2 * thickness;
+    double top_mm = (film_mm - across) / 2;
+    double top = top_mm * scale;
+    if (height + 2 * top > 65533) return 0;
+    f->top = 2 * (int)lround(top / 2);
+    if (!f->top) return 0;
+    /* Scale the 135 side from the rendered top border, using SpektraLab's 0.75–0.95 mm midpoint. */
+    double side = gauge == 135 ? f->top * 0.85 / top_mm : f->top;
+    if (side < 2) side = 2;
+    if (width + 2 * side > 32765) return 0;
+    f->left = 2 * (int)lround(side / 2);
+    f->width = width + 2 * f->left;
+    f->height = height + 2 * f->top;
     f->source_width = width; f->source_height = height;
     f->pixels_per_mm = scale;
-    f->origin_x = thickness + (width - along * scale) * 0.5;
+    f->origin_x = f->left + (width - along * scale) * 0.5;
     f->film_y = 0.5 * (f->height - film_mm * scale);
     return 1;
 }
@@ -116,13 +122,10 @@ void film135_destroy(Film135 *f) {
 
 static void base_run(unsigned char *pixel, int from, int to, int y) {
     for (int x = from; x < to; ++x, pixel += 3) {
-        uint32_t n = (uint32_t)x * 0x9e3779b9u + (uint32_t)y * 0x85ebca6bu;
-        n ^= n >> 16;
-        n *= 0x21f0aaadu;
-        int delta = (int)(n >> 30) - (int)((n >> 29) & 1) - 1;
-        pixel[0] = (unsigned char)(14 + delta);
-        pixel[1] = (unsigned char)(11 + delta);
-        pixel[2] = (unsigned char)(9 + delta);
+        int delta = film_base_grain(x, y);
+        pixel[0] = (unsigned char)(FILM_BASE_R + delta);
+        pixel[1] = (unsigned char)(FILM_BASE_G + delta);
+        pixel[2] = (unsigned char)(FILM_BASE_B + delta);
     }
 }
 
@@ -168,10 +171,10 @@ static int paint_band(Film135 *f, int first_row, FT_BBox clip) {
 }
 
 int film135_render(Film135 *f, int y) {
-    int left = f->left, right = left + f->source_width, bottom = f->top + f->source_height;
+    int bottom = f->top + f->source_height;
     int end = y + STRIP_HEIGHT;
     if (end > f->height) end = f->height;
-    if (y < f->top && !paint_band(f, y, (FT_BBox){left, y, right, end < f->top ? end : f->top})) return 0;
-    if (end > bottom && !paint_band(f, y, (FT_BBox){left, y > bottom ? y : bottom, right, end})) return 0;
+    if (y < f->top && !paint_band(f, y, (FT_BBox){0, y, f->width, end < f->top ? end : f->top})) return 0;
+    if (end > bottom && !paint_band(f, y, (FT_BBox){0, y > bottom ? y : bottom, f->width, end})) return 0;
     return 1;
 }

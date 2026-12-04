@@ -23,7 +23,7 @@ static int stock_layout(Film135 *film, const uint8_t *data, size_t size, int w, 
     if (!data || size < STOCK_HEADER || memcmp(data, "GFE1", 4)) return 0;
     unsigned gauge = u16(data + 4);
     return (gauge == 135 || gauge == 120) && u16(data + 10) &&
-           film135_page_layout(film, data + 12, w, h);
+           film135_page_layout(film, gauge, data + 12, w, h);
 }
 
 int gr_film_measure(const uint8_t *stock, size_t bytes, int w, int h, int *ow, int *oh) {
@@ -121,9 +121,8 @@ int gr_film_open(Film135 *film, int w, int h, const uint8_t *stock, size_t bytes
     int ok = 0;
     FilmTrack track = {.film = film, .shapes = shapes, .shape_count = shape_count};
     int32_t along = (int32_t)u32(stock + 12), across = (int32_t)u32(stock + 16);
-    /* Both side columns are black along their entire height. Only instantiate
-       contours touching the film span above or below the photograph. */
-    int64_t span = ((int64_t)w * across + h - 1) / h;
+    /* The top and bottom tracks extend across the corners of the finished canvas. */
+    int64_t span = ((int64_t)film->width * across + h - 1) / h;
     track.lo = ((int64_t)along - span) / 2 - 2;
     track.hi = ((int64_t)along + span) / 2 + 2;
     for (unsigned i = 0; i < shape_count; ++i) {

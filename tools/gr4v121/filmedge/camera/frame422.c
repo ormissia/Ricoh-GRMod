@@ -17,16 +17,29 @@ static void rgb_ycc(const uint8_t *p, int *y, int *cb, int *cr) {
     *cr = (32768 * r - 27439 * g - 5329 * b + 8421375) >> 16;
 }
 
-static void film_pixels(const uint8_t *rgb, uint8_t *y, uint8_t *cbcr, int from, int count) {
-    for (int i = 0; i < count; i += 2, rgb += 6) {
+static void film_pixels(const uint8_t *rgb, uint8_t *y, uint8_t *cbcr, unsigned width) {
+    for (unsigned x = 0; x < width; x += 2, rgb += 6) {
         int y0, cb0, cr0, y1, cb1, cr1;
         rgb_ycc(rgb, &y0, &cb0, &cr0);
         rgb_ycc(rgb + 3, &y1, &cb1, &cr1);
-        int bias = ((from + i) >> 1) & 1;
-        y[from + i] = (uint8_t)y0;
-        y[from + i + 1] = (uint8_t)y1;
-        cbcr[from + i] = (uint8_t)((cb0 + cb1 + bias) >> 1);
-        cbcr[from + i + 1] = (uint8_t)((cr0 + cr1 + bias) >> 1);
+        int bias = (x >> 1) & 1;
+        y[x] = (uint8_t)y0;
+        y[x + 1] = (uint8_t)y1;
+        cbcr[x] = (uint8_t)((cb0 + cb1 + bias) >> 1);
+        cbcr[x + 1] = (uint8_t)((cr0 + cr1 + bias) >> 1);
+    }
+}
+
+static void side_pixels(uint8_t *y, uint8_t *cbcr, unsigned from, unsigned to, unsigned row) {
+    const uint8_t base[] = {FILM_BASE_R, FILM_BASE_G, FILM_BASE_B};
+    int luma, cb, cr;
+    rgb_ycc(base, &luma, &cb, &cr);
+    /* The grain adds equally to R, G and B, so the base chroma is constant. */
+    for (unsigned x = from; x < to; x += 2) {
+        y[x] = (uint8_t)(luma + film_base_grain(x, row));
+        y[x + 1] = (uint8_t)(luma + film_base_grain(x + 1, row));
+        cbcr[x] = (uint8_t)cb;
+        cbcr[x + 1] = (uint8_t)cr;
     }
 }
 
@@ -34,25 +47,26 @@ int gr135_frame422(Film135 *film, const GrFrame422 *src, GrFrame422 *dst) {
     if (!film || !film->rgb || !valid_frame(src) || !valid_frame(dst) ||
         src->width != (unsigned)film->source_width || src->height != (unsigned)film->source_height ||
         dst->width != (unsigned)film->width || dst->height != (unsigned)film->height ||
-        film->left <= 0 || (film->left & 1) || film->left != film->top ||
+        film->left <= 0 || (film->left & 1) || film->top <= 0 ||
         dst->width - src->width != 2u * film->left || dst->height - src->height != 2u * film->top)
         return 0;
-    unsigned b = (unsigned)film->left, right = b + src->width, bottom = b + src->height;
+    unsigned left = (unsigned)film->left, top = (unsigned)film->top;
+    unsigned right = left + src->width, bottom = top + src->height;
     for (unsigned start = 0; start < dst->height; start += STRIP_HEIGHT) {
         unsigned end = start + STRIP_HEIGHT;
         if (end > dst->height) end = dst->height;
-        if ((start < b || end > bottom) && !film135_render(film, (int)start)) return 0;
+        if ((start < top || end > bottom) && !film135_render(film, (int)start)) return 0;
         for (unsigned row = start; row < end; ++row) {
             uint8_t *y = dst->y + (size_t)row * dst->stride, *c = dst->cbcr + (size_t)row * dst->stride;
-            memset(y, 0, b); memset(y + right, 0, b);
-            memset(c, 128, b); memset(c + right, 128, b);
-            if (row >= b && row < bottom) {
-                size_t offset = (size_t)(row - b) * src->stride;
-                memcpy(y + b, src->y + offset, src->width);
-                memcpy(c + b, src->cbcr + offset, src->width);
+            if (row >= top && row < bottom) {
+                size_t offset = (size_t)(row - top) * src->stride;
+                side_pixels(y, c, 0, left, row);
+                memcpy(y + left, src->y + offset, src->width);
+                memcpy(c + left, src->cbcr + offset, src->width);
+                side_pixels(y, c, right, dst->width, row);
             } else {
-                const uint8_t *rgb = film->rgb + 3 * ((size_t)(row - start) * dst->width + b);
-                film_pixels(rgb, y, c, (int)b, (int)src->width);
+                const uint8_t *rgb = film->rgb + 3 * (size_t)(row - start) * dst->width;
+                film_pixels(rgb, y, c, dst->width);
             }
         }
     }
