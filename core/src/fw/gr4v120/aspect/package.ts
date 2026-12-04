@@ -31,7 +31,8 @@
  * phase data (`videoaf.ts`); bit 6, the learned auto white balance (`awb2.ts`). Fourth byte (after the third and the
  * grid's two bytes, when not zero): bit 6, subject recognition for photo AF (`subjectaf.ts`). Fifth byte (bit 7 of the
  * fourth): bit 3, Handheld Night (`handnight.ts`); bit 4, the focus distance while autofocusing (`afdist.ts`); bit 5,
- * interface theme Modern (`uiskin/`).
+ * interface theme Modern (`uiskin/`); bit 6, HLG Photo; bit 7, 135 film borders (GR IV HDF 1.21).
+ * With film borders, the following byte counts the one-byte stock numbers in camera-menu order.
  * A build without them reads as before; earlier programs do not take a record with
  * this byte set.
  *
@@ -42,7 +43,7 @@ import { FRAME_SIZE, sectionsOf, sum32 } from '../../container';
 import type { Insertion, Section } from '../../container';
 import { FirmwareError } from '../../types';
 import type { Range } from '../../types';
-import { MAX_CUSTOM_RATIOS, OFFICIAL_ICONBIN_LENGTH, OFFICIAL_RTOS_LENGTH } from './build';
+import { APPEND_LIMIT, BASE, MAX_CUSTOM_RATIOS, OFFICIAL_ICONBIN_LENGTH, OFFICIAL_RTOS_LENGTH } from './build';
 import type { AspectResult, BuildRevision, ExtensionFeatures, RatioSpec } from './build';
 import { MAX_EXTRA_SLOTS } from './slots';
 import { gridByte, gridLinesOf, isCameraGrid } from './grid';
@@ -50,7 +51,9 @@ import { decodeFramingGuides, encodeFramingGuides, framingValues } from './frami
 import { ADJ_SLOTS_MAX } from './adjslots';
 import { RES_ANCHOR, SHUTDOWN_MAX_PICTURES, shutdownFiles } from './shutdown';
 import { readRes, resRecords } from './res';
-import { adr } from '../target';
+import { adr, release } from '../target';
+import { FILMEDGE_CATALOG } from '../../gr4v121/aspect/filmedge-catalog';
+import { filmEdgeChoices } from '../../gr4v121/aspect/filmedge-selection';
 
 const MAGIC_STEM = 'GRMODAR';
 const MAGIC_LENGTH = MAGIC_STEM.length + 1;
@@ -146,6 +149,7 @@ const FEATURE5_AF_DISTANCE = 16;
 const FEATURE5_MODERN_THEME = 32;
 /** Fifth feature byte: bit 6, BT.2100 HLG Photo slot (`hlg.ts`). */
 const FEATURE5_HLG_PHOTO = 64;
+const FEATURE5_FILM_EDGE_135 = 128;
 
 /**
  * `u8 count, then per ratio: u8 length + ratio text, u8 length + name`, (revision 3: `u8 features`),
@@ -183,7 +187,7 @@ function encodeRecord(specs: readonly RatioSpec[], revision: BuildRevision, feat
   const f4own = (features.constantLight ? FEATURE4_CONSTANT_LIGHT : 0) | (features.sensorShift ? FEATURE4_SENSOR_SHIFT : 0) | (features.movie4k ? FEATURE4_MOVIE_4K : 0) | (features.movieSr ? FEATURE4_MOVIE_SR : 0) | (features.framing ? FEATURE4_FRAMING : 0) | (features.distanceFeet ? FEATURE4_DISTANCE_FEET : 0) | (features.subjectAf ? FEATURE4_SUBJECT_AF : 0);
   if (features.wbPerLook && totalSlots === 0) fail('internal', 'white balance per look needs added slots');
   if (features.halationAll && totalSlots === 0) fail('internal', 'halation for every look needs added slots');
-  const f5 = (features.wbPerLook ? FEATURE5_WB_PER_LOOK : 0) | (features.halationAll ? FEATURE5_HALATION_ALL : 0) | (features.lockProtect ? FEATURE5_LOCK_PROTECT : 0) | (features.afDistance ? FEATURE5_AF_DISTANCE : 0) | (features.handheldNight ? FEATURE5_HANDHELD_NIGHT : 0) | (features.modernTheme ? FEATURE5_MODERN_THEME : 0) | (features.hlgPhoto ? FEATURE5_HLG_PHOTO : 0);
+  const f5 = (features.wbPerLook ? FEATURE5_WB_PER_LOOK : 0) | (features.halationAll ? FEATURE5_HALATION_ALL : 0) | (features.lockProtect ? FEATURE5_LOCK_PROTECT : 0) | (features.afDistance ? FEATURE5_AF_DISTANCE : 0) | (features.handheldNight ? FEATURE5_HANDHELD_NIGHT : 0) | (features.modernTheme ? FEATURE5_MODERN_THEME : 0) | (features.hlgPhoto ? FEATURE5_HLG_PHOTO : 0) | (features.filmEdge135 ? FEATURE5_FILM_EDGE_135 : 0);
   const f4 = f4own | (f5 ? FEATURE4_MORE : 0);
   if (features.brightAuto || features.hdrGainMap || (features.adjSlots && features.adjSlots > 5) || features.exposurePreview || features.softFocusMenu || features.shadowLearn || features.filmGrain || f3 || f4) {
     if (revision < 3) fail('internal', 'the HDR gain map, ADJ slots, bright Auto, exposure preview, the soft focus line, the learned shadow correction, the film grain and the third and fourth feature bytes need revision 3');
@@ -200,6 +204,10 @@ function encodeRecord(specs: readonly RatioSpec[], revision: BuildRevision, feat
       bytes.push(g.length & 0xff, g.length >>> 8, ...g);
     }
     if (f5) bytes.push(f5);
+    if (features.filmEdge135) {
+      const choices = filmEdgeChoices(features.filmEdge135Stocks);
+      bytes.push(choices.length, ...choices);
+    }
   }
   while (bytes.length % 4) bytes.push(0);
   return Uint8Array.from(bytes);
@@ -350,7 +358,17 @@ function parseRecord(rtos: Uint8Array): ParsedRecord | null {
           if (f4 & FEATURE4_MORE) {
             if (p >= rec.length) return null;
             const f5 = rec[p++];
-            if (f5 === 0 || (f5 & ~(FEATURE5_WB_PER_LOOK | FEATURE5_HALATION_ALL | FEATURE5_LOCK_PROTECT | FEATURE5_AF_DISTANCE | FEATURE5_HANDHELD_NIGHT | FEATURE5_MODERN_THEME | FEATURE5_HLG_PHOTO)) !== 0) return null;
+            if (f5 === 0) return null;
+            if (f5 & FEATURE5_FILM_EDGE_135) {
+              if (release !== '1.21' || p >= rec.length) return null;
+              const count = rec[p++];
+              if (!count || count > FILMEDGE_CATALOG.length || p + count > rec.length) return null;
+              const choices = rec.subarray(p, p + count);
+              if (choices.some((c) => !c || c > FILMEDGE_CATALOG.length) || new Set(choices).size !== count) return null;
+              p += count;
+              features.filmEdge135 = true;
+              features.filmEdge135Stocks = Array.from(choices, (choice) => FILMEDGE_CATALOG[choice - 1].id);
+            }
             if (f5 & FEATURE5_HLG_PHOTO) features.hlgPhoto = true;
             const totalSlots = extraSlots + (features.hlgPhoto ? 1 : 0);
             if ((f5 & FEATURE5_HALATION_ALL) && totalSlots === 0) return null;
@@ -368,7 +386,7 @@ function parseRecord(rtos: Uint8Array): ParsedRecord | null {
       }
     }
     if (extraSlots + (features.hlgPhoto ? 1 : 0) > MAX_EXTRA_SLOTS) return null;
-    if (count === 0 && !features.adjSoftFocus && !features.dateStamp && !features.monoUnlock && !features.guard && extraSlots === 0 && shutdownPictures === 0 && !features.lookLayout && !features.directFlash && !features.hdrGainMap && !features.adjSlots && !features.exposurePreview && !features.brightAuto && !features.batteryPercent && !features.customGrid && !features.framing && !features.shadowLearn && !features.filmGrain && !features.flashTtl && !features.videoAf && !features.awbLearn && !features.movieExposure && !features.sensorShift && !features.movie4k && !features.movieSr && !features.constantLight && !features.distanceFeet && !features.wbPerLook && !features.halationAll && !features.subjectAf && !features.lockProtect && !features.modernTheme && !features.afDistance && !features.handheldNight && !features.hlgPhoto) return null;
+    if (count === 0 && !features.adjSoftFocus && !features.dateStamp && !features.monoUnlock && !features.guard && extraSlots === 0 && shutdownPictures === 0 && !features.lookLayout && !features.directFlash && !features.hdrGainMap && !features.filmEdge135 && !features.adjSlots && !features.exposurePreview && !features.brightAuto && !features.batteryPercent && !features.customGrid && !features.framing && !features.shadowLearn && !features.filmGrain && !features.flashTtl && !features.videoAf && !features.awbLearn && !features.movieExposure && !features.sensorShift && !features.movie4k && !features.movieSr && !features.constantLight && !features.distanceFeet && !features.wbPerLook && !features.halationAll && !features.subjectAf && !features.lockProtect && !features.modernTheme && !features.afDistance && !features.handheldNight && !features.hlgPhoto) return null;
   }
   for (; p < rec.length; p++) if (rec[p] !== 0) return null;
   return { specs: out, features, extraSlots, shutdownPictures };
@@ -447,6 +465,8 @@ export function growPayload(payload: Uint8Array, aspect: AspectResult, specs: re
   const record = encodeRecord(specs, aspect.revision, aspect.features ?? {});
   const appended = aspect.rtos.length - OFFICIAL_RTOS_LENGTH;
   const rtosGrowth = roundUp(appended + record.length + TRAILER_FIXED, FRAME_SIZE);
+  if (aspect.features.filmEdge135 && BASE + rtos.size + rtosGrowth >= APPEND_LIMIT)
+    fail('bad-edit', 'The selected film borders and features exceed the camera RTOS capacity');
   const iconGrowth = roundUp(aspect.iconbin.length - OFFICIAL_ICONBIN_LENGTH, FRAME_SIZE);
 
   // Power-off pictures: RES files after RES_ANCHOR (official payload offset `resAt`).

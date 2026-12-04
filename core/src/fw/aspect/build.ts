@@ -153,6 +153,9 @@ export interface ExtensionFeatures {
   directFlash?: boolean;
   /** An HDR gain map in every JPEG (test builds of 0.8.6, see `hdrgain.ts`). */
   hdrGainMap?: boolean;
+  /** Supported by the GR IV HDF 1.21 program. */
+  filmEdge135?: boolean;
+  filmEdge135Stocks?: string[];
   /** ADJ lever slots, 6 to 8 (see `adjslots.ts`); absent or 5: the camera's five. */
   adjSlots?: number;
   /**
@@ -1093,6 +1096,7 @@ export function installRatios(rtos: Uint8Array, iconbin: Uint8Array, ratios: rea
  * features this is `installRatios`, byte for byte. With features the revision is 3.
  */
 export function installExtensions(rtos: Uint8Array, iconbin: Uint8Array, ratios: readonly RatioEntry[], features: ExtensionFeatures, revision: BuildRevision = BUILD_REVISION, test: TestOptions = {}): AspectResult {
+  if (features.filmEdge135) fail('bad-edit', '135 film borders require GR IV HDF firmware 1.21');
   if (features.hlgPhoto !== undefined && typeof features.hlgPhoto !== 'boolean') fail('bad-edit', 'hlgPhoto must be boolean');
   const userSlots = features.extraSlots ?? [];
   const hlg = !!features.hlgPhoto;

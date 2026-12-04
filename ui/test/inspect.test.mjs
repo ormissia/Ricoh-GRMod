@@ -155,6 +155,20 @@ describe('the dialog renders', () => {
     expect(out).toContain('a.bin'); expect(out).toContain('b.bin');
     expect(out).toMatch(new RegExp(`class="diff"><th scope="row">${i18n.t('navLamp')}</th>`));
   });
+  it('keeps a full stock catalog expandable and preserves the order on both sides', async () => {
+    const { FILMEDGE_CATALOG } = await import('../src/film-edge');
+    const ids = FILMEDGE_CATALOG.map(({ id }) => id);
+    await store.adoptFirmware('fwdc243b.bin', '1.60', new Uint8Array([1]));
+    mocks.engine.inspect.mockResolvedValueOnce(sum({ filmEdge135: true, filmEdge135Stocks: ids }));
+    await store.inspectFile(file('a.bin'));
+    const start = `<details><summary>${i18n.t('filmEdgeOrder', { n: 121 })}</summary><ol class="inspect-stock-list"><li>`;
+    expect(await html()).toContain(start + FILMEDGE_CATALOG[0].name);
+    mocks.engine.inspect.mockResolvedValueOnce(sum({ filmEdge135: true, filmEdge135Stocks: [...ids].reverse() }));
+    await store.inspectCompare(file('b.bin'));
+    const both = await html();
+    expect(both).toContain(start + FILMEDGE_CATALOG[0].name);
+    expect(both).toContain(start + FILMEDGE_CATALOG.at(-1).name);
+  });
 });
 
 describe('the features 0.9.2 reports all show', () => {
@@ -172,18 +186,31 @@ describe('the features 0.9.2 reports all show', () => {
     expect(compare.featureRows(sum(), 'gr4').every((r) => !r.on)).toBe(true);
     expect(compare.featureRows(sum({ monoUnlock: true }), 'gr3x').find((r) => r.on).label).toBe(i18n.t('gr3xReplicaTitle'));
   });
+
+  it('shows the film stock order and distinguishes two menus containing the same stocks', () => {
+    const stocks = ['ilford_hp5_plus_400', 'kodak_portra_400'];
+    const label = i18n.t('navFilmEdge135'), detail = 'Ilford HP5 Plus 400 → Kodak Portra 400';
+    const original = sum(), framed = sum({ filmEdge135: true, filmEdge135Stocks: stocks });
+    expect(compare.featureRows(original, 'gr4').some((r) => r.label === label)).toBe(false);
+    expect(compare.featureRows(framed, 'gr4')).toContainEqual({ label, on: true, detail });
+    const value = `${i18n.t('inspectYes')} · ${detail}`;
+    expect(compare.compareRows(original, framed, 'en', 'gr4')).toContainEqual({ label, a: i18n.t('inspectNo'), b: value, differs: true });
+    expect(compare.compareRows(framed, sum({ filmEdge135: true, filmEdge135Stocks: [...stocks].reverse() }), 'en', 'gr4'))
+      .toContainEqual({ label, a: value, b: `${i18n.t('inspectYes')} · Kodak Portra 400 → Ilford HP5 Plus 400`, differs: true });
+  });
 });
 
 const path121 = process.env.GRMOD_GR4_121_FIRMWARE;
 describe.skipIf(!path121 || !existsSync(path121))('the real engine\'s summary of GR IV 1.21 builds', () => {
   it('a build with every addition on is read back by inspect, and every feature shows in the dialog rows', async () => {
     const eng = await Engine.open(new Uint8Array(readFileSync(path121)));
-    const all = { adjSoftFocus: true, dateStamp: true, monoUnlock: true, directFlash: true, hdrGainMap: true, adjSlots: 8, exposurePreview: true, ratioShade: true, batteryPercent: true,
+    const filmEdge135Stocks = ['ilford_hp5_plus_400', 'fujifilm_velvia_50', 'kodak_portra_400'];
+    const all = { adjSoftFocus: true, dateStamp: true, monoUnlock: true, directFlash: true, hdrGainMap: true, filmEdge135: true, filmEdge135Stocks, adjSlots: 8, exposurePreview: true, ratioShade: true, batteryPercent: true,
       videoAf: true, awbLearn: true, constantLight: true, movieExposure: true, sensorShift: true, movie4k: true, movieSr: true, distanceFeet: true, shadowLearn: true, filmGrain: true, flashTtl: true, brightAuto: 'balanced',
       customGrid: { g3: CAMERA_GRID.g3.map((b, i) => (i === 0 ? !b : b)), g4: [...CAMERA_GRID.g4] } };
     const built = await eng.buildFirmware([], testRatios(eng), [], all);
     const s = await eng.inspect(built.file);
-    expect(s).toMatchObject({ kind: 'modified', verified: true });
+    expect(s).toMatchObject({ kind: 'modified', verified: true, filmEdge135: true, filmEdge135Stocks });
     const rows = compare.featureRows(s, eng.info.family);
     expect(rows.filter((r) => !r.on).map((r) => r.label), 'a build with all on shows every feature').toEqual([]);
     const official = await eng.inspect(new Uint8Array(readFileSync(path121)));

@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { Engine, fw, type BuildOptions } from '../src';
+import * as gr4v120 from '../src/fw/gr4v120';
+import * as gr4v121 from '../src/fw/gr4v121';
+import { branchWord } from '../src/fw/gr4v120/aspect/arm';
+import { filmEdgeLists } from '../src/fw/gr4v120/aspect/filmedge-menu';
+import { FILMEDGE_CATALOG } from '../src/fw/gr4v121/aspect/filmedge-catalog';
+import { filmEdgeChoices } from '../src/fw/gr4v121/aspect/filmedge-selection';
+import { filmEdgeCaptureBank } from '../src/fw/gr4v121/aspect/filmedge-stocks';
+
+const stockPath = process.env.GRMOD_GR4_121_FIRMWARE
+  || fileURLToPath(new URL('../testdata/private/official121.bin', import.meta.url));
+const all = FILMEDGE_CATALOG.map((stock) => stock.id);
+const three = ['ilford_hp5_plus_400', 'fujifilm_xtra_400', 'kodak_portra_400'];
+
+it('keeps the 121 catalog numbers used by settings and saved firmware recipes', () => {
+  expect(createHash('sha256').update(JSON.stringify(all.slice(0, 121))).digest('hex'))
+    .toBe('f1df24d67b688eff056568c36b0bfebc09205c190e083c0a7cfdbb70271f3c80');
+  expect(filmEdgeChoices(three)).toEqual([44, 39, 80]);
+});
+
+it.each([['1.11', fw.aspect], ['1.20', gr4v120.aspect]] as const)(
+  'rejects 135 borders on GR IV %s', (_version, aspect) => {
+    const empty = new Uint8Array();
+    expect(() => aspect.installExtensions(empty, empty, [], { filmEdge135: true }))
+      .toThrow(expect.objectContaining({ code: 'bad-edit' }));
+  },
+);
+
+it.each([false, true])('packages only compatible selected stocks with all frame numbers (120 = %s)', (medium) => {
+  const selection = ['fujifilm_c200', 'kodak_portra_400'];
+  const bank = filmEdgeCaptureBank(selection, medium);
+  const view = new DataView(bank.buffer, bank.byteOffset, bank.byteLength);
+  const text = new TextDecoder();
+  expect(text.decode(bank.subarray(0, 4))).toBe('F135');
+  for (const [index, stock] of FILMEDGE_CATALOG.entries()) {
+    const first = view.getUint32(8 + index * 4, true);
+    const end = view.getUint32(12 + index * 4, true);
+    if (selection.includes(stock.id) && (!medium || stock.supports120)) {
+      expect(text.decode(bank.subarray(first, first + 4))).toBe('GFE1');
+      expect(view.getUint16(first + 4, true)).toBe(medium ? 120 : 135);
+      expect(view.getUint16(first + 10, true)).toBe(medium ? 99 : 36);
+      expect(end).toBeGreaterThan(first + 76);
+    } else expect(end).toBe(first);
+  }
+  expect(view.getUint32(8 + all.length * 4, true)).toBe(bank.length);
+});
+
+it.each([1, 20, 21, 42, 85, 121])('keeps %i imported stocks in order on each available format', (size) => {
+  const choices = filmEdgeChoices(all.slice(0, size).reverse());
+  const { formats, stocks } = filmEdgeLists(choices);
+  const film120 = choices.filter((id) => FILMEDGE_CATALOG[id - 1].supports120);
+  expect(stocks).toEqual([choices, film120]);
+  expect(formats).toEqual(film120.length ? [0, 1] : [0]);
+});
+
+it('offers only 135 when the selected stocks have no 120 edge', () => {
+  const choices = filmEdgeChoices([FILMEDGE_CATALOG.find((s) => !s.supports120)!.id]);
+  expect(filmEdgeLists(choices)).toEqual({ formats: [0], stocks: [choices, []] });
+});
+
+it.each([[], ['unknown'], ['kodak_portra_endura'], [three[0], three[0]], new Array(122).fill(three[0])])(
+  'rejects an empty, unknown, non-film, repeated or oversized selection', (...ids: string[]) => {
+    expect(() => filmEdgeChoices(ids)).toThrow(expect.objectContaining({ code: 'bad-edit' }));
+  },
+);
+
+describe.skipIf(!existsSync(stockPath))('GR IV HDF 1.21 film borders', () => {
+  let engine: Engine;
+  beforeAll(async () => { engine = await Engine.open(readFileSync(stockPath)); });
+
+  it('advertises the option and requires a boolean and a valid selection', async () => {
+    expect(engine.info.features.filmEdge135).toBe(true);
+    for (const opts of [{ filmEdge135: 'yes' }, { filmEdge135: true, filmEdge135Stocks: 'stock' },
+      { filmEdge135: true, filmEdge135Stocks: [] }, { filmEdge135: true, filmEdge135Stocks: [all[0], all[0]] }]) {
+      await expect(engine.buildFirmware([], [], [], opts as BuildOptions)).rejects.toMatchObject({ code: 'bad-edit' });
+    }
+  });
+
+  it.each([
+    { filmEdge135Stocks: undefined, hdrGainMap: false, hlgPhoto: false },
+    { filmEdge135Stocks: three, hdrGainMap: true, hlgPhoto: false },
+    { filmEdge135Stocks: three.slice().reverse(), hdrGainMap: false, hlgPhoto: true },
+  ])('round-trips the ordered camera list with HDR $hdrGainMap and HLG $hlgPhoto', async ({ filmEdge135Stocks, hdrGainMap, hlgPhoto }) => {
+    const expected = filmEdge135Stocks ?? all;
+    const result = await engine.buildFirmware([], [], [], { filmEdge135: true, filmEdge135Stocks, hdrGainMap, hlgPhoto });
+    expect(Object.values(result.checks).every((check) => check === true)).toBe(true);
+    expect(result.features).toMatchObject({ filmEdge135: true, filmEdge135Stocks: expected });
+    const summary = await engine.inspect(result.file);
+    expect(summary).toMatchObject({ kind: 'modified', verified: true, filmEdge135: true, filmEdge135Stocks: expected });
+    expect(summary.hdrGainMap).toBe(hdrGainMap || undefined);
+    expect(summary.hlgPhoto).toBe(hlgPhoto || undefined);
+
+    const built = new fw.Firmware(result.file);
+    const section = built.sections().find((s) => s.name === 'RTOS')!;
+    const rtos = Buffer.from(fw.sectionData(built.decoded, section));
+    // Check the native capture, Store and playback calls in the exported RTOS.
+    for (const [site, original] of [
+      [0x537375a0, 0x5373737c], [0x53732180, 0x53730ee0], [0x538208b4, 0x53820330],
+      [0x536c7c00, 0x536c6f18], [0x536c6e94, 0x536c6810], [0x537036e4, 0x5370a244],
+    ]) {
+      const instruction = rtos.readUInt32LE(site - 0x53000000);
+      expect(instruction >>> 24).toBe(0xeb);
+      expect(instruction).not.toBe(branchWord(site, original, 14, true));
+    }
+    const recordEnd = rtos.length - 16;
+    const length = rtos.readUInt32LE(recordEnd);
+    const choices = filmEdgeChoices(expected);
+    const order = rtos.indexOf(Buffer.from([choices.length, ...choices]), recordEnd - length);
+    expect(order).toBeGreaterThanOrEqual(recordEnd - length);
+    expect(order + choices.length).toBeLessThan(recordEnd);
+    for (const [position, value] of [[order, 0], [order + 1, 0], [order + 1, 127], [order + 1, choices[1]]]) {
+      const original = rtos[position];
+      rtos[position] = value;
+      expect(gr4v121.readExtensionFeatures(rtos)).toBeNull();
+      rtos[position] = original;
+    }
+  });
+
+  it('keeps the existing HDR output byte-identical when film borders are off', async () => {
+    const hdr = await engine.buildFirmware([], [], [], { hdrGainMap: true, filmEdge135: false, filmEdge135Stocks: three });
+    const golden = JSON.parse(readFileSync(new URL('./golden-builds.json', import.meta.url), 'utf8'));
+    expect(hdr.sha256).toBe(golden['gr4-1.21']['HDR gain map']);
+    const summary = await engine.inspect(hdr.file);
+    expect(summary.filmEdge135).toBeUndefined();
+    expect(summary.filmEdge135Stocks).toBeUndefined();
+  });
+
+  it.each([false, true])('builds XPan previews with the date imprint and grain set to %s', async (filmGrain) => {
+    const ratios = [{ name: '65:24', ratio: '65:24' }];
+    const result = await engine.buildFirmware([], ratios, [], {
+      dateStamp: true, filmGrain, filmEdge135: true, filmEdge135Stocks: three,
+    });
+    expect(Object.values(result.checks).every(Boolean)).toBe(true);
+    const inspected = await engine.inspect(result.file);
+    expect(inspected).toMatchObject({
+      verified: true, dateStamp: true, filmEdge135Stocks: three,
+      ratios: [expect.objectContaining({ name: '65:24', sizes: expect.arrayContaining([[6192, 2272]]) })],
+    });
+    expect(!!inspected.filmGrain).toBe(filmGrain);
+  });
+});

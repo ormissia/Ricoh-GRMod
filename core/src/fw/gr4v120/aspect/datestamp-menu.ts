@@ -167,9 +167,9 @@ export const STYLE_RECORD_NUMBER = SELECT_RECORDS + 2;
 export const ORIENT_RECORD_NUMBER = SELECT_RECORDS + 3;
 
 // Functions the handlers call.
-const APP = adr(0x532406a4); // application singleton
-const SPEC_MODEL = adr(0x53241b48); // (app) -> SpecModel
-const MODEL_NUMBER = adr(0x533f1dbc); // (SpecModel) -> 0 GR IV, 1 HDF, 2 Monochrome
+export const APP = adr(0x532406a4); // application singleton
+export const SPEC_MODEL = adr(0x53241b48); // (app) -> SpecModel
+export const MODEL_NUMBER = adr(0x533f1dbc); // (SpecModel) -> 0 GR IV, 1 HDF, 2 Monochrome
 const TOP_SET_TWO_ICONS = adr(0x5359d7dc); // (menu line, icon, icon)
 const TOP_SET_TITLE = adr(0x5359d48c); // (menu line, text)
 const SUB_SET_ICON = adr(0x535a6454); // (submenu line, icon)
@@ -283,7 +283,7 @@ export function drawStyleIcon(long: boolean, name = false): Uint8Array {
 // --------------------------------------------------------------------------------------------
 // Texts
 
-export function installTexts(patch: Patch, entries: readonly { id: number; names: readonly string[] }[]): void {
+export function installTexts(patch: Patch, entries: readonly { id: number; names: readonly string[] | string }[]): void {
   const roots = new DataView(patch.readMapped(NATIVE_TEXT_ROOTS, LANGUAGES * 4).buffer);
   const order: number[] = [];
   const seen = new Set<number>();
@@ -296,8 +296,8 @@ export function installTexts(patch: Patch, entries: readonly { id: number; names
   }
   let upper = 0;
   for (const { id, names } of entries) {
-    if (names.length !== LANGUAGES) fail('internal', 'a text needs all 21 languages');
-    const descriptors = names.map((text) => {
+    if (typeof names !== 'string' && names.length !== LANGUAGES) fail('internal', 'a text needs all 21 languages');
+    const descriptors = (typeof names === 'string' ? [names] : names).map((text) => {
       const encoded = utf16z(text);
       const units = encoded.length / 2;
       if (!(units > 1 && units < 256) || text.includes('\n')) fail('internal', 'bad menu text');
@@ -308,7 +308,7 @@ export function installTexts(patch: Patch, entries: readonly { id: number; names
     for (let l = 0; l < LANGUAGES; l++) {
       const row = patch.word(TEXT_CATALOG + l * 4);
       if (patch.word(row + id * 4) !== 0) fail('unexpected-layout', 'text number already in use');
-      patch.write(row + id * 4, u32le([descriptors[order[l]]]));
+      patch.write(row + id * 4, u32le([descriptors[typeof names === 'string' ? 0 : order[l]]]));
     }
     upper = Math.max(upper, id);
   }
@@ -855,7 +855,7 @@ export function hdrTopDraw(patch: Patch, byte: number): number {
 }
 
 /** A line added to the still menu: its draw function, the controller id OK opens, and the official item it follows (null: at the end, before the date imprint's). */
-export interface StillLine { draw: number; id: number; after: number | null }
+export interface StillLine { draw: number; id: number; after: number | null; hdfOnly?: boolean }
 
 /** The HDR line: after Color Space. */
 export function hdrStillLine(hdrDraw: number): StillLine {
@@ -884,28 +884,29 @@ function stillMenuForModels(patch: Patch, still: Uint8Array, dateDraw: number, l
   }
   if (new Set(lines.map((l) => l.id)).size !== lines.length) fail('internal', 'still menu: added lines with the same id');
   const firsts = [...still.subarray(D_FIRST, D_FIRST + still[D_PAGES])];
-  const orderFor = (drop: readonly number[]): ({ i: number } | { draw: number; id: number })[] => {
+  const orderFor = (drop: readonly number[], hdf = false): ({ i: number } | { draw: number; id: number })[] => {
     const order: ({ i: number } | { draw: number; id: number })[] = [];
+    const added = hdf ? lines : lines.filter((line) => !line.hdfOnly);
     for (let i = 0; i < MAX_ITEMS; i++) {
       if (drop.includes(i)) continue;
       order.push({ i });
-      for (const line of lines) if (line.after === id(i)) order.push({ draw: line.draw, id: line.id });
+      for (const line of added) if (line.after === id(i)) order.push({ draw: line.draw, id: line.id });
     }
-    for (const line of lines) if (line.after === null) order.push({ draw: line.draw, id: line.id });
+    for (const line of added) if (line.after === null) order.push({ draw: line.draw, id: line.id });
     if (dateDraw) order.push({ draw: dateDraw, id: DATESTAMP_MENU_ID });
     return order;
   };
   const drops = [[HDF_ITEM, RED_FILTER_ITEM], [GR4_ONLY_ITEM, RED_FILTER_ITEM], [GR4_ONLY_ITEM, HDF_ITEM]] as const;
-  const most = Math.max(...drops.map((d) => orderFor(d).length));
+  const most = Math.max(...drops.map((d, i) => orderFor(d, i === 1).length));
   // More than 38 lines: the wide layout, with room for 42 lines, or for 49 when there are more (`menuwide.ts`).
   const wide = most > MAX_ITEMS ? wideLayoutFor(most) : null;
   const [n, drawAt, idAt, visibleAt, size] = wide ? [wide.items, W_DRAW, wide.W_ID, wide.W_VISIBLE, wide.WIDE_DESCRIPTOR] : [MAX_ITEMS, D_DRAW, D_ID, D_VISIBLE, DESCRIPTOR];
-  const descriptor = (drop: readonly number[]): Uint8Array => {
+  const descriptor = (drop: readonly number[], hdf = false): Uint8Array => {
     const d = new Uint8Array(size);
     d.set(still.subarray(0, D_DRAW));
     if (!wide) d.set(still);
     const v = new DataView(d.buffer);
-    const order = orderFor(drop);
+    const order = orderFor(drop, hdf);
     if (order.length > n) fail('internal', 'still menu: too many items');
     for (let j = 0; j < n; j++) {
       const o = order[j];
@@ -929,7 +930,7 @@ function stillMenuForModels(patch: Patch, still: Uint8Array, dateDraw: number, l
     return d;
   };
   const gr4 = patch.append(descriptor(drops[0]), 16);
-  const hdf = patch.append(descriptor(drops[1]), 16);
+  const hdf = patch.append(descriptor(drops[1], true), 16);
   const mono = patch.append(descriptor(drops[2]), 16);
   if (wide) {
     if (OFFICIAL_ITEMS !== MAX_ITEMS) fail('internal', 'still menu: official item count');

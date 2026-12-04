@@ -32,13 +32,16 @@ import { installDirectFlash } from './directflash';
 import { installDirectFlashMenu } from './directflash-menu';
 import { DATESTAMP_BYTE, installDateStamp, installExposureOrientation, lookNames } from './datestamp';
 import { HDR_SWITCH_BYTE, installHdrGainMap } from './hdrgain';
+import { filmEdgeChoices } from '../../gr4v121/aspect/filmedge-selection';
+import { filmEdgeMenu, finishFilmEdgeSettings, installFilmEdgeMenu } from './filmedge-menu';
+import { FILMEDGE_CATALOG } from '../../gr4v121/aspect/filmedge-catalog';
 import { StillLine, hdrStillLine, hdrTopDraw, installDateStampMenu, installHdrMenu, installStillLines } from './datestamp-menu';
 import { installLampAdj, installLampAssets, installLampCore, installLampFn, installLampList, lampAdjFunction, lampStillLine } from './lamp';
 import { exposurePreviewStillLines, installExposurePreviewAdj, installExposurePreviewAssets, installExposurePreviewLists, installExposurePreviewLive } from './exposure';
 import { installMonoUnlock } from './monounlock';
 import { installBrightAuto } from './brightauto';
 import { installShadowLearn } from './shadowml';
-import { installFilmGrain } from './grain';
+import { installFilmEdgeCapture, installFilmGrain } from './grain';
 import { installFlashTtl } from './flttl';
 import { installVideoAf } from './videoaf';
 import { installSubjectAf } from './subjectaf';
@@ -75,7 +78,7 @@ import { installDistanceFeet } from './units';
 import { installShiftAdj, installShiftAssets, installShiftCore, installShiftFn, shiftAdjFunction } from './shift';
 import { FRAME_LOOK, LOOK_STASH, STASH_TEST, installLookStash, monoLook, monoTable, styleColour } from './lookstash';
 import type { ShutdownPictureSpec } from './shutdown';
-import { adr, adrHEX, adrHex, adrText, byRelease } from '../target';
+import { adr, adrHEX, adrHex, adrText, byRelease, release } from '../target';
 
 export const BASE = adr(0x53000000);
 export const OFFICIAL_RTOS_LENGTH = byRelease({ '1.20': 0x140b600, '1.21': 0x140ce00 });
@@ -178,6 +181,9 @@ export interface ExtensionFeatures {
   directFlash?: boolean;
   /** An HDR gain map in every JPEG (test builds of 0.8.6, see `hdrgain.ts`). */
   hdrGainMap?: boolean;
+  /** Supported by the GR IV HDF 1.21 program. */
+  filmEdge135?: boolean;
+  filmEdge135Stocks?: string[];
   /** Interface theme Modern (`uiskin/`): the camera's interface redrawn; 1.20 and 1.21. Absent or false: Original, the camera's own. */
   modernTheme?: boolean;
   /** ADJ lever slots, 6 to 8 (see `adjslots.ts`); absent or 5: the camera's five. */
@@ -1167,6 +1173,10 @@ export function installExtensions(rtos: Uint8Array, iconbin: Uint8Array, ratios:
 }
 
 function installExtensionsInner(rtos: Uint8Array, iconbin: Uint8Array, ratios: readonly RatioEntry[], features: ExtensionFeatures, revision: BuildRevision, test: TestOptions): AspectResult {
+  if (features.filmEdge135 && release !== '1.21') fail('bad-edit', '135 film borders require GR IV HDF firmware 1.21');
+  const filmChoices = features.filmEdge135 ? filmEdgeChoices(features.filmEdge135Stocks) : undefined;
+  const filmEdge135Stocks = filmChoices?.map((choice) => FILMEDGE_CATALOG[choice - 1].id);
+  const extendedJpeg = !!(features.hdrGainMap || features.filmEdge135);
   if (features.hlgPhoto !== undefined && typeof features.hlgPhoto !== 'boolean') fail('bad-edit', 'hlgPhoto must be boolean');
   const userSlots = features.extraSlots ?? [];
   const hlg = !!features.hlgPhoto;
@@ -1176,7 +1186,7 @@ function installExtensionsInner(rtos: Uint8Array, iconbin: Uint8Array, ratios: r
   const shutdown = features.shutdown && features.shutdown.pictures.length > 0 ? features.shutdown : undefined;
   const cinema = (['CY', 'CG'] as const).filter((id) => features.cinemaHalation?.[id] === true);
   const adjSlots = features.adjSlots && features.adjSlots > 5 ? features.adjSlots : 0;
-  const extra = !!features.brightAuto || !!features.exposurePreview || !!features.adjSoftFocus || !!features.dateStamp || !!features.monoUnlock || slots.length > 0 || !!shutdown || !!features.guard || cinema.length > 0 || !!features.directFlash || adjSlots > 0 || !!features.hdrGainMap || !!features.batteryPercent || !!features.customGrid || !!features.framing || !!features.ratioShade || !!features.shadowLearn || !!features.filmGrain || !!features.flashTtl || !!features.videoAf || !!features.awbLearn || !!features.movieExposure || !!features.sensorShift || !!features.movie4k || !!features.movieSr || !!features.constantLight || !!features.distanceFeet || !!features.subjectAf || !!features.lockProtect || !!features.modernTheme || !!features.afDistance || !!features.handheldNight;
+  const extra = !!features.brightAuto || !!features.exposurePreview || !!features.adjSoftFocus || !!features.dateStamp || !!features.monoUnlock || slots.length > 0 || !!shutdown || !!features.guard || cinema.length > 0 || !!features.directFlash || adjSlots > 0 || extendedJpeg || !!features.batteryPercent || !!features.customGrid || !!features.framing || !!features.ratioShade || !!features.shadowLearn || !!features.filmGrain || !!features.flashTtl || !!features.videoAf || !!features.awbLearn || !!features.movieExposure || !!features.sensorShift || !!features.movie4k || !!features.movieSr || !!features.constantLight || !!features.distanceFeet || !!features.subjectAf || !!features.lockProtect || !!features.modernTheme || !!features.afDistance || !!features.handheldNight;
   if (features.customGrid && (!validCustomGrid(features.customGrid) || isCameraGrid(features.customGrid))) fail('internal', 'a custom grid must differ from the camera’s');
   if (features.framing && features.customGrid) fail('internal', 'custom grid lines and framing guides together');
   if (features.framing) {
@@ -1207,7 +1217,7 @@ function installExtensionsInner(rtos: Uint8Array, iconbin: Uint8Array, ratios: r
   if (features.awbLearn !== undefined && typeof features.awbLearn !== 'boolean') fail('bad-edit', 'awbLearn must be boolean');
   if (features.movieExposure !== undefined && typeof features.movieExposure !== 'boolean') fail('bad-edit', 'movieExposure must be boolean');
   if (features.constantLight !== undefined && typeof features.constantLight !== 'boolean') fail('bad-edit', 'constantLight must be boolean');
-  for (const name of ['sensorShift', 'movie4k', 'movieSr', 'distanceFeet', 'subjectAf', 'lockProtect', 'afDistance', 'handheldNight'] as const) if (features[name] !== undefined && typeof features[name] !== 'boolean') fail('bad-edit', `${name} must be boolean`);
+  for (const name of ['sensorShift', 'movie4k', 'movieSr', 'distanceFeet', 'subjectAf', 'lockProtect', 'afDistance', 'handheldNight', 'filmEdge135'] as const) if (features[name] !== undefined && typeof features[name] !== 'boolean') fail('bad-edit', `${name} must be boolean`);
   if (features.wbPerLook !== undefined && typeof features.wbPerLook !== 'boolean') fail('bad-edit', 'wbPerLook must be boolean');
   if (features.wbPerLook && slots.length === 0) fail('bad-edit', 'white balance per look needs at least one added Image Control slot');
   if (features.halationAll !== undefined && typeof features.halationAll !== 'boolean') fail('bad-edit', 'halationAll must be boolean');
@@ -1254,6 +1264,8 @@ function installExtensionsInner(rtos: Uint8Array, iconbin: Uint8Array, ratios: r
   // 0.8.9: the HDR gain map's line in the still menu (one descriptor per model, with the date imprint's).
   const hdrDraw = features.hdrGainMap ? hdrTopDraw(patch, HDR_SWITCH_BYTE) : 0;
   const stillLines: StillLine[] = hdrDraw ? [hdrStillLine(hdrDraw)] : [];
+  const filmMenu = filmChoices ? filmEdgeMenu(patch, filmChoices) : undefined;
+  if (filmMenu) stillLines.push(filmMenu.line);
   if (lineOpts) {
     icons = installExposurePreviewAssets(patch, icons, lineOpts);
     stillLines.push(...exposurePreviewStillLines(patch, lineOpts));
@@ -1287,7 +1299,7 @@ function installExtensionsInner(rtos: Uint8Array, iconbin: Uint8Array, ratios: r
     if (!fixed) icons = installDateStampMenu(patch, icons, stillLines);
     if (look && slots.length === 0) installLookStash(patch);
   }
-  if (stillLines.length && (!features.dateStamp || test.dateStampFixed)) installStillLines(patch, stillLines, lineOpts ? 'exposure preview and soft focus' : hdrDraw ? 'HDR gain map' : features.ratioShade ? 'live-view shade' : lamp ? 'constant light' : 'handheld night');
+  if (stillLines.length && (!features.dateStamp || test.dateStampFixed)) installStillLines(patch, stillLines, lineOpts ? 'exposure preview and soft focus' : hdrDraw ? 'HDR gain map' : features.ratioShade ? 'live-view shade' : lamp ? 'constant light' : filmMenu ? '135 film border' : 'handheld night');
   // Halation: added slots that have it, Cinema slots with a preset that are asked to; with halationAll
   // (halation-all.ts) every look, the factory ones and the added ones.
   const halation: HalationLook[] = [];
@@ -1310,7 +1322,7 @@ function installExtensionsInner(rtos: Uint8Array, iconbin: Uint8Array, ratios: r
   // Last: the added slots compose with the monochrome looks' visibility check.
   const slotModule: { symbols?: Record<string, number> } = {};
   if (slots.length > 0) icons = installExtraSlots(patch, icons, slots, {
-    stashLook: (!!features.dateStamp && !!features.guard) || halation.length > 0 || (hlg && !!features.hdrGainMap), layout: features.lookLayout, ext: { wb: !!features.wbPerLook, hal: halAll }, module: slotModule,
+    stashLook: (!!features.dateStamp && !!features.guard) || halation.length > 0 || (hlg && extendedJpeg), layout: features.lookLayout, ext: { wb: !!features.wbPerLook, hal: halAll }, module: slotModule,
     ...(halAll ? { halMono: monoTable(patch, slots.map((x) => monoLook(x.matrixQ13, x.curves, x.postQ9)), FIRST_ADDED_LOOK) } : {}),
     ...(hlg ? { neutralMaSlots: new Set([userSlots.length]) } : {}),
   });
@@ -1320,14 +1332,16 @@ function installExtensionsInner(rtos: Uint8Array, iconbin: Uint8Array, ratios: r
     installFactoryHidden(patch, features.lookLayout.hidden);
   }
   if (halation.length > 0) icons = installHalation(patch, icons, halation, halAll ? { ui: slotModule.symbols!.sp_hal_ui, now: slotModule.symbols!.sp_hal_now } : undefined);
-  // HLG without date imprint / halation still needs FRAME_LOOK filled at exposure start when HDR gain map skips HLG frames.
-  if (features.hdrGainMap && hlg) installExposureOrientation(patch);
+  // HLG frames keep their native JPEG and ICC profile.
+  if (extendedJpeg && hlg) installExposureOrientation(patch);
   // After halation and the date imprint: wraps the JPEG step they hook at its entry.
-  if (features.hdrGainMap) installHdrGainMap(patch, !!test.hdrDiag, hlgStyle);
+  const filmCapture = extendedJpeg ? installHdrGainMap(patch, !!features.hdrGainMap && !!test.hdrDiag, hlgStyle,
+    filmMenu, !!features.hdrGainMap, filmEdge135Stocks) : undefined;
   if (hlgStyle !== undefined) installHlgHook(patch, hlgStyle);
   if (shutdown) icons = installShutdownMenu(patch, icons, shutdown.pictures, shutdown.factory);
   // After every other addition that copies the submenu or list table.
   if (features.directFlash) icons = installDirectFlashMenu(patch, icons);
+  if (filmMenu) installFilmEdgeMenu(patch, filmMenu);
   // The HDR line's list: after the additions that copy the list table first.
   if (features.hdrGainMap) installHdrMenu(patch, HDR_SWITCH_BYTE);
   if (lineOpts) installExposurePreviewLists(patch, lineOpts);
@@ -1359,7 +1373,8 @@ function installExtensionsInner(rtos: Uint8Array, iconbin: Uint8Array, ratios: r
   // Last: appended after everything else, so every other addition keeps its place without it.
   if (features.shadowLearn) installShadowLearn(patch);
   // Film grain: last, so that everything appended before it stays where it is in builds without it.
-  if (features.filmGrain) installFilmGrain(patch);
+  if (features.filmGrain) installFilmGrain(patch, filmCapture);
+  else if (filmCapture !== undefined) installFilmEdgeCapture(patch, filmCapture);
   // Flash TTL: after the film grain, so that everything appended before it stays where it is in builds without it.
   if (features.flashTtl) {
     // Its state pointer is the second of the HDR test counters (FLTTL_SLOT): one or the other.
@@ -1399,7 +1414,8 @@ function installExtensionsInner(rtos: Uint8Array, iconbin: Uint8Array, ratios: r
     // The Modern theme last: it redraws what the camera and the additions above show, and a build without it is unchanged.
     if (features.modernTheme) icons = installUiSkin(patch, icons);
   }
+  if (filmMenu) finishFilmEdgeSettings(patch, filmMenu);
   if (patch.length % 4 !== 0) fail('internal', 'image length is not a multiple of 4');
   if (BASE + patch.length >= APPEND_LIMIT) fail('too-many-ratios', 'the appended area would reach the RAM area');
-  return { revision, rtos: patch.bytes(), iconbin: icons, ratios: [...ratios], words: patch.words, features: { ...(features.brightAuto ? { brightAuto: features.brightAuto === 'balanced' ? 'balanced' as const : 'bright' as const } : {}), adjSoftFocus: !!features.adjSoftFocus, ...(features.dateStamp ? { dateStamp: true } : {}), ...(features.monoUnlock ? { monoUnlock: true } : {}), ...(userSlots.length > 0 ? { extraSlots: [...userSlots] } : {}), ...(hlg ? { hlgPhoto: true } : {}), ...(shutdown ? { shutdown } : {}), ...(features.guard ? { guard: true } : {}), ...(cinema.length > 0 ? { cinemaHalation: Object.fromEntries(cinema.map((id) => [id, true])) } : {}), ...(features.lookLayout ? { lookLayout: features.lookLayout } : {}), ...(features.directFlash ? { directFlash: true } : {}), ...(features.hdrGainMap ? { hdrGainMap: true } : {}), ...(adjSlots > 0 ? { adjSlots } : {}), ...(features.exposurePreview ? { exposurePreview: true } : {}), ...(features.softFocusMenu ? { softFocusMenu: true } : {}), ...(features.batteryPercent ? { batteryPercent: true } : {}), ...(features.customGrid ? { customGrid: features.customGrid } : {}), ...(features.framing ? { framing: features.framing } : {}), ...(features.ratioShade ? { ratioShade: true } : {}), ...(features.shadowLearn ? { shadowLearn: true } : {}), ...(features.filmGrain ? { filmGrain: true } : {}), ...(features.flashTtl ? { flashTtl: true } : {}), ...(features.videoAf ? { videoAf: true } : {}), ...(features.awbLearn ? { awbLearn: true } : {}), ...(features.movieExposure ? { movieExposure: true } : {}), ...(features.sensorShift ? { sensorShift: true } : {}), ...(features.movie4k ? { movie4k: true } : {}), ...(features.movieSr ? { movieSr: true } : {}), ...(features.constantLight ? { constantLight: true } : {}), ...(features.distanceFeet ? { distanceFeet: true } : {}) , ...(features.wbPerLook ? { wbPerLook: true } : {}), ...(features.halationAll ? { halationAll: true } : {}), ...(features.subjectAf ? { subjectAf: true } : {}), ...(features.lockProtect ? { lockProtect: true } : {}), ...(features.modernTheme ? { modernTheme: true } : {}), ...(features.afDistance ? { afDistance: true } : {}), ...(features.handheldNight ? { handheldNight: true } : {}) } };
+  return { revision, rtos: patch.bytes(), iconbin: icons, ratios: [...ratios], words: patch.words, features: { ...(features.brightAuto ? { brightAuto: features.brightAuto === 'balanced' ? 'balanced' as const : 'bright' as const } : {}), adjSoftFocus: !!features.adjSoftFocus, ...(features.dateStamp ? { dateStamp: true } : {}), ...(features.monoUnlock ? { monoUnlock: true } : {}), ...(userSlots.length > 0 ? { extraSlots: [...userSlots] } : {}), ...(hlg ? { hlgPhoto: true } : {}), ...(shutdown ? { shutdown } : {}), ...(features.guard ? { guard: true } : {}), ...(cinema.length > 0 ? { cinemaHalation: Object.fromEntries(cinema.map((id) => [id, true])) } : {}), ...(features.lookLayout ? { lookLayout: features.lookLayout } : {}), ...(features.directFlash ? { directFlash: true } : {}), ...(features.hdrGainMap ? { hdrGainMap: true } : {}), ...(features.filmEdge135 ? { filmEdge135: true, filmEdge135Stocks } : {}), ...(adjSlots > 0 ? { adjSlots } : {}), ...(features.exposurePreview ? { exposurePreview: true } : {}), ...(features.softFocusMenu ? { softFocusMenu: true } : {}), ...(features.batteryPercent ? { batteryPercent: true } : {}), ...(features.customGrid ? { customGrid: features.customGrid } : {}), ...(features.framing ? { framing: features.framing } : {}), ...(features.ratioShade ? { ratioShade: true } : {}), ...(features.shadowLearn ? { shadowLearn: true } : {}), ...(features.filmGrain ? { filmGrain: true } : {}), ...(features.flashTtl ? { flashTtl: true } : {}), ...(features.videoAf ? { videoAf: true } : {}), ...(features.awbLearn ? { awbLearn: true } : {}), ...(features.movieExposure ? { movieExposure: true } : {}), ...(features.sensorShift ? { sensorShift: true } : {}), ...(features.movie4k ? { movie4k: true } : {}), ...(features.movieSr ? { movieSr: true } : {}), ...(features.constantLight ? { constantLight: true } : {}), ...(features.distanceFeet ? { distanceFeet: true } : {}) , ...(features.wbPerLook ? { wbPerLook: true } : {}), ...(features.halationAll ? { halationAll: true } : {}), ...(features.subjectAf ? { subjectAf: true } : {}), ...(features.lockProtect ? { lockProtect: true } : {}), ...(features.modernTheme ? { modernTheme: true } : {}), ...(features.afDistance ? { afDistance: true } : {}), ...(features.handheldNight ? { handheldNight: true } : {}) } };
 }

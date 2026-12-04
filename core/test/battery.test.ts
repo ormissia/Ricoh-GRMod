@@ -5,9 +5,8 @@
  *
  *  - without the option every file is as before (gr4-unchanged.test.ts pins the hashes);
  *  - with it GetBatteryIcon starts with a branch to the hook, icons 1009..1020 are 60x40 and hold
- *    exactly the drawn icons, a bigger battery in the camera's style (the same code with the
- *    camera's measurements gives its 1-bar icon, 0xF7, outside the inside) with the number inside,
- *    and the file records it in the third feature byte, which `inspect` reads back and verifies;
+ *    exactly the drawn icons, with the numbers inside the camera's battery outline, and the file
+ *    records it in the third feature byte, which `inspect` reads back and verifies;
  *  - it composes with every other addition: the same words are written as without it, apart from
  *    its own entry and the icon bound;
  *  - the diagnostic variant differs only in its own code; it builds with the HDR gain map's test
@@ -20,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { Engine, fw } from '../src';
 import type { BuildOptions } from '../src/app/engine';
 import type { ExtraSlotSpec, ShutdownPictureSpec } from '../src/fw';
-import { BATTERY_ICON_DISAGREES, BATTERY_ICON_H, BATTERY_ICON_ID, BATTERY_ICON_W, BATTERY_SHOWN, CAMERA_BATTERY, ICON_BATTERY, batteryIcons, batteryInside, drawBatteryIcon } from '../src/fw/aspect/battery';
+import { BATTERY_ICON_DISAGREES, BATTERY_ICON_UNKNOWN, BATTERY_ICON_H, BATTERY_ICON_ID, BATTERY_ICON_W, BATTERY_SHOWN, CAMERA_BATTERY, ICON_BATTERY, batteryIcons, batteryInside, drawBatteryIcon } from '../src/fw/aspect/battery';
 
 const P = fileURLToPath(new URL('../testdata/private/', import.meta.url));
 const have = existsSync(P + 'official.bin');
@@ -107,18 +106,20 @@ describe.skipIf(!have)('battery percentage', () => {
       }
     }
     expect(differ).toBe(0);
-    // The icons' bigger battery: nothing outside its body and tip, and every number inside it.
-    const [ix0, iy0, ix1, iy1] = batteryInside(ICON_BATTERY);
+    // Numeric icons use the camera's outline. Diagnostics use the larger one.
+    const cameraEmpty = { body: [4, 8, 52, 31] as const, tip: [0, 13, 6, 26] as const };
     const inBox = (x: number, y: number, [x0, y0, x1, y1]: readonly number[]): boolean => x >= x0 && x <= x1 && y >= y0 && y <= y1;
     for (const { id, px } of drawn) {
-      // 10 % has a red outline, the rest a white one.
-      const empty = drawBatteryIcon('', [254, 254, 254], id === BATTERY_ICON_ID ? [255, 51, 51] : [254, 254, 254]);
+      const low = id === BATTERY_ICON_ID;
+      const shape = low ? cameraEmpty : id < BATTERY_ICON_UNKNOWN ? CAMERA_BATTERY : ICON_BATTERY;
+      const [ix0, iy0, ix1, iy1] = batteryInside(shape);
+      const empty = drawBatteryIcon('', [254, 254, 254], low ? [255, 51, 51] : [254, 254, 254], shape);
       let outside = 0;
       let spill = 0;
       for (let y = 0; y < 40; y++) {
         for (let x = 0; x < 60; x++) {
           const o = (y * 60 + x) * 4;
-          if (!inBox(x, y, ICON_BATTERY.body) && !inBox(x, y, ICON_BATTERY.tip) && px[o + 3] !== 0) outside++;
+          if (!inBox(x, y, shape.body) && !inBox(x, y, shape.tip) && px[o + 3] !== 0) outside++;
           if (!inBox(x, y, [ix0, iy0, ix1, iy1]) && [0, 1, 2, 3].some((c) => px[o + c] !== empty[o + c])) spill++;
         }
       }

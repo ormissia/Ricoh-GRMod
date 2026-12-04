@@ -137,7 +137,28 @@ export function filmGrainSites(): { nativeGrain: number; devSite: number; jpegHo
   return { nativeGrain: a.nativeGrain, devSite: a.devSite, jpegHook: a.jpegExecute + 4 };
 }
 
-export function installFilmGrain(p: Patch): void {
+/** Last photo processing before the native encoder consumes its picture descriptors. */
+function installJpegPictureEffects(p: Patch, grain?: { ctx: number; code: number }, filmCapture?: number): void {
+  const a = places();
+  expectWord(p, a.jpegExecute + 4, 0xe92ddff0); // push {r4-r12, lr, pc}
+  expectWord(p, a.jpegExecute + 8, byRelease({ '1.20': 0xe30c6484, '1.21': 0xe30d6c74 }));
+  const enter = filmCapture !== undefined ? `b #${filmCapture}` :
+    `push {r4-r12,lr,pc}; b #${a.jpegExecute + 8}`;
+  const stub = p.append((at) => assembleWords(
+    `push {r0-r3,ip,lr}
+     ${grain ? `movw r0,#${grain.ctx & 65535};movt r0,#${grain.ctx >>> 16}
+     ldr r1,[r1,#8]; bl #${grain.code}` : ''}
+     pop {r0-r3,ip,lr}
+     ${enter}`, at), 16);
+  p.setWord(a.jpegExecute + 4, branchWord(a.jpegExecute + 4, stub),
+    filmCapture !== undefined ? 'film border before native JPEG encoding' : 'film grain at the JPEG encode step');
+}
+
+export function installFilmEdgeCapture(p: Patch, capture: number): void {
+  installJpegPictureEffects(p, undefined, capture);
+}
+
+export function installFilmGrain(p: Patch, filmCapture?: number): void {
   const a = places();
   if (GRAIN_AMP.length !== 768 || GRAIN_AMP.some((v) => !(Number.isInteger(v) && v >= 0 && v < 256))) fail('internal', 'film grain: amplitude table');
   if (GRAIN_OCTAVES.length !== 24 || GRAIN_OCTAVES.some((v) => !(Number.isInteger(v) && v >= 0 && v < 256))) fail('internal', 'film grain: octave table');
@@ -178,21 +199,10 @@ export function installFilmGrain(p: Patch): void {
   extendZeroFill(p);
   installExposureOrientation(p);
 
-  // The module, at the step's second instruction (ip = sp of the caller there).
-  expectWord(p, a.jpegExecute + 4, 0xe92ddff0); // push {r4-r12, lr, pc}
-  expectWord(p, a.jpegExecute + 8, byRelease({ '1.20': 0xe30c6484, '1.21': 0xe30d6c74 })); // movw r6, #0xc484 (1.21 #0xdc74: the same data, moved)
   if (GRAIN_GAIN.length !== 64 || GRAIN_GAIN.some((v) => !(Number.isInteger(v) && v >= 0 && v < 256))) fail('internal', 'film grain: gain table');
   const tables = p.append(Uint8Array.from([...GRAIN_AMP, ...GRAIN_OCTAVES, ...GRAIN_GAIN]), 16);
   const ctx = p.append(u32le([a.cache, a.cacheFlushForRead, a.cacheClean, a.heapAlloc, a.heapFree, FRAME_LOOK, tables, tables + 768, tables + 792, GRAIN_FULL_WIDTH, CTX_MAGIC]), 16);
   const code = p.append(grainModule(), 16);
-  const stub = p.append((at) => assembleWords(
-    `push {r0-r3,ip,lr}
-     movw r0,#${ctx & 65535};movt r0,#${ctx >>> 16}
-     ldr r1,[r1,#8]
-     bl #${code}
-     pop {r0-r3,ip,lr}
-     push {r4-r12,lr,pc}
-     b #${a.jpegExecute + 8}`, at), 16);
+  installJpegPictureEffects(p, { ctx, code }, filmCapture);
   hideGrainSubmenu(p, a);
-  p.setWord(a.jpegExecute + 4, branchWord(a.jpegExecute + 4, stub), 'film grain at the JPEG encode step');
 }
