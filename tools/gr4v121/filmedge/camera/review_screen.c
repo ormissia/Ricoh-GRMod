@@ -82,7 +82,7 @@ static int film_thumbnail(ExifReader *r) {
     const uint8_t *sizes = mark + prefix;
     uint32_t w = le16(sizes), h = le16(sizes + 2);
     uint32_t fw = le16(sizes + 4), fh = le16(sizes + 6);
-    return w && h && fw > w && fh > h && (!main->width || main->width == fw) &&
+    return w && h && fw >= w && fh >= h && (!main->width || main->width == fw) &&
            (!main->height || main->height == fh);
 }
 
@@ -122,19 +122,52 @@ static int completed_screen(ExifReader *r) {
     return 0;
 }
 
-void gr135_review_screen(void *reader) {
+/* An APP7 JPEG can already end in EOI while the main image is being written.
+   Check the outer JPEG's own SOF/SOS before trusting the size from the open file. */
+static int completed_main(ExifReader *r) {
+    const ReviewImage *main = &r->info->images[2];
+    uint32_t at = main->file_offset, end = at + main->bytes;
+    uint8_t bytes[9];
+    if (!main->ready || !main->width || !main->height || main->bytes < 32 || end < at ||
+        !read_at(r, at, bytes, 2) || be16(bytes) != 0xffd8 ||
+        !read_at(r, end - 2, bytes, 2) || be16(bytes) != 0xffd9)
+        return 0;
+    int dimensions = 0;
+    for (at += 2; end - at >= sizeof(bytes);) {
+        if (!read_at(r, at, bytes, sizeof(bytes)) || bytes[0] != 0xff)
+            return 0;
+        uint32_t size = be16(bytes + 2) + 2;
+        if (size < 4 || size > end - at)
+            return 0;
+        if (bytes[1] == 0xc0)
+            dimensions = size >= sizeof(bytes) && bytes[4] == 8 &&
+                         be16(bytes + 5) == main->height && be16(bytes + 7) == main->width;
+        if (bytes[1] == 0xda)
+            return dimensions && end - at > size + 2;
+        at += size;
+    }
+    return 0;
+}
+
+void gr135_review_screen(void *reader, Gr135FirstFrame *probe) {
     ExifReader *r = reader;
     void (*factory_scan)(ExifReader *) = (void (*)(ExifReader *))0x53820330;
     int (*extract)(void *, void *, ReviewInfo *) = (int (*)(void *, void *, ReviewInfo *))0x53822810;
     int (*publish)(ExifReader *) = (int (*)(ExifReader *))0x538202b4;
     factory_scan(r);
-    if ((r->mode != -3 && r->mode != -4) || r->info->images[1].ready)
+    if (r->mode != -3 && r->mode != -4)
+        return;
+    int checking_main = probe && __atomic_load_n(&probe->probe_open, __ATOMIC_ACQUIRE) == r->info->open;
+    if (!checking_main && r->info->images[1].ready)
         return;
     uint32_t original = UINT32_MAX;
     r->io->methods->tell(r->io, r->info->open->handle, &original, NULL);
     if (original == UINT32_MAX)
         return;
-    if (film_thumbnail(r) && completed_screen(r)) {
+    int framed = film_thumbnail(r);
+    if (checking_main && framed && completed_main(r))
+        probe->main_complete = 1;
+    if (!r->info->images[1].ready && framed && completed_screen(r)) {
         MakerReader *simple = r->simple;
         void *directory = simple->methods->parse(simple, r->app1_end - 8, r->tiff);
         if (directory) {

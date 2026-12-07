@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include <stdint.h>
+#include "gr_border_ids.h"
 
-enum { RECORD = 75, MAGIC = 0x314d4546, FORMAT_135 = 0 };
+enum { RECORD = 75, MAGIC = 0x314d4546, FORMAT_135 = 0, FORMAT_GR = 2, FORMATS = 3 };
 typedef struct {
     uint32_t magic;
     uint32_t reserved;
@@ -15,11 +16,11 @@ typedef struct {
 
 typedef struct {
     FilmRuntime *runtime;
-    const uint8_t *rows[2];
-    uint32_t count[2];
+    const uint8_t *rows[FORMATS];
+    uint32_t count[FORMATS];
     const uint8_t *membership;
-    const uint16_t *icons[2];
-    uint32_t name_base, format_title_base;
+    const uint16_t *icons[FORMATS];
+    uint32_t name_base, format_title_base, gr_name_base, off_title;
 } FilmMenu;
 
 _Static_assert(sizeof(CounterRecord) == 16 && __builtin_offsetof(CounterRecord, counters) == 8, "settings layout");
@@ -39,29 +40,48 @@ static void *store(void) {
 }
 
 static int valid(const FilmMenu *m, unsigned format, unsigned stock) {
+    if (format == FORMAT_GR) return stock > 0 && stock <= m->count[format];
     return stock > 0 && stock < 128 && (m->membership[stock] & (1u << format));
 }
 
 /* These two alignment bytes of the native 0xB44-byte UserData record travel with BOX and dial saves. */
 #define USER_CHOICE ((uint16_t *)(uintptr_t)(0x550832a8u + 4 + 0xd6))
-typedef struct { unsigned format, enabled, last[2]; } FilmChoice;
+/* +0x9af is the unused byte after the Handheld Night switch, also copied by BOX and U1–U3. */
+#define USER_GR_CHOICE ((uint8_t *)(uintptr_t)(0x550832a8u + 4 + 0x9af))
+enum { GR_CURRENT = 0x40, GR_ON = 0x80, GR_STYLE_MASK = 15 };
+typedef struct { unsigned format, enabled, last[FORMATS]; } FilmChoice;
 
 static FilmChoice choice(const FilmMenu *m) {
+    uint8_t gr = __atomic_load_n(USER_GR_CHOICE, __ATOMIC_ACQUIRE);
     uint16_t raw = __atomic_load_n(USER_CHOICE, __ATOMIC_ACQUIRE);
-    FilmChoice c = {raw >> 15, (raw >> 7) & 1u, {raw & 127u, (raw >> 8) & 127u}};
+    FilmChoice c = {raw >> 15, (raw >> 7) & 1u, {raw & 127u, (raw >> 8) & 127u, gr & GR_STYLE_MASK}};
+    if ((gr & GR_CURRENT) && valid(m, FORMAT_GR, c.last[FORMAT_GR])) {
+        c.format = FORMAT_GR;
+        c.enabled = !!(gr & GR_ON);
+    }
     if (!m->count[c.format]) {
         c.format = FORMAT_135;
         c.enabled = 0;
     }
     if (!valid(m, c.format, c.last[c.format])) c.enabled = 0;
-    for (unsigned f = 0; f < 2; ++f)
+    for (unsigned f = 0; f < FORMATS; ++f)
         if (!valid(m, f, c.last[f])) c.last[f] = m->count[f] ? m->rows[f][0] : 0;
     return c;
 }
 
 uint32_t fm_read(const FilmMenu *m) {
     FilmChoice c = choice(m);
-    return c.enabled ? 2 * c.last[c.format] + c.format : 0;
+    if (!c.enabled) return 0;
+    return c.format == FORMAT_GR ? GR_BORDER_SELECTION+c.last[c.format] : 2*c.last[c.format]+c.format;
+}
+
+static unsigned stock_title(const FilmMenu *m, unsigned format, unsigned stock) {
+    return (format == FORMAT_GR ? m->gr_name_base : m->name_base) + stock;
+}
+
+unsigned fm_title(const FilmMenu *m) {
+    FilmChoice c = choice(m);
+    return c.enabled ? stock_title(m, c.format, c.last[c.format]) : m->off_title;
 }
 
 unsigned fm_format(const FilmMenu *m) {
@@ -101,8 +121,15 @@ void fm_save(const FilmMenu *m) {
 }
 
 static void write_choice(FilmChoice c) {
+    uint8_t gr = c.last[FORMAT_GR];
+    if (c.format == FORMAT_GR) {
+        __atomic_store_n(USER_GR_CHOICE, gr | GR_CURRENT | (c.enabled ? GR_ON : 0), __ATOMIC_RELEASE);
+        return;
+    }
+    /* Publish the film choice before the GR flag stops masking it. */
     uint16_t raw = c.last[0] | (c.enabled << 7) | (c.last[1] << 8) | (c.format << 15);
     __atomic_store_n(USER_CHOICE, raw, __ATOMIC_RELEASE);
+    __atomic_store_n(USER_GR_CHOICE, gr, __ATOMIC_RELEASE);
 }
 
 void fm_disable(const FilmMenu *m) {
@@ -173,7 +200,7 @@ void fm_preview_refresh(PreviewController *c, const FilmMenu *m) {
     for (unsigned row = 0; row < count; ++row) {
         void *item = LIST_ITEM(c->list, row);
         ITEM_CHECK(item, selected.enabled && selected.format == f && row == chosen);
-        ITEM_TEXT(item, m->name_base + m->rows[f][row]);
+        ITEM_TEXT(item, stock_title(m, f, m->rows[f][row]));
     }
     if (count) LIST_FOCUS(c->list, chosen);
 }

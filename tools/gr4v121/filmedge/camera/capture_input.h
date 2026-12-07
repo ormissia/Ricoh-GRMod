@@ -2,6 +2,7 @@
 #ifndef GR135_CAPTURE_INPUT_H
 #define GR135_CAPTURE_INPUT_H
 #include "frame422.h"
+#include "gr_border.h"
 #include <stdint.h>
 
 typedef struct {
@@ -39,7 +40,7 @@ typedef struct {
     uint32_t fields[3], bytes;
 } Gr135JpegWorkspace;
 
-/* The recipe snapshots the selected stock and gauge before sizing its JPEG allocation. */
+/* The recipe snapshots the border and its stored geometry before sizing its JPEG allocation. */
 typedef struct {
     const void *shot;
     uint16_t width, height, source_width, source_height;
@@ -50,11 +51,20 @@ typedef struct {
     const Gr135JpegWorkspace *workspace;
     Gr135Bytes stock;
     const Gr135JpegOutput *reserved_aux;
-    uint8_t medium, frame;
+    FilmRect photo, artwork;
+    GrBorderExposure exposure;
+    uint8_t medium, frame, gr_style, orientation;
 } Gr135ShotPlan;
 
-int gr135_plan_film(Gr135ShotPlan *plan, const void *shot, unsigned selection, Gr135Bytes bank,
-                    unsigned source_width, unsigned source_height);
+typedef struct {
+    const uint16_t *aperture;
+    const uint16_t (*shutter)[2];
+    const uint32_t *iso;
+} GrExposureTables;
+
+int gr135_plan_border(Gr135ShotPlan *plan, const void *shot, unsigned selection, Gr135Bytes bank,
+                      unsigned source_width, unsigned source_height);
+GrBorderExposure gr135_capture_exposure(const void *shot, const GrExposureTables *tables);
 
 typedef struct {
     void *(*image_pool)(void);
@@ -64,6 +74,7 @@ typedef struct {
     FilmMemory raster_memory;
     /* Executes this recipe's unmodified kind-4 SetBufferAddress with the original image dimensions. */
     int (*restore_original_layout)(void *context, void *recipe, const void *shot, const uint8_t *jpeg_base);
+    void (*preview_ready)(void *context, const GrFrame422 *screen, FilmRect active);
     /* Calls the normal encoder body after its date/grain handlers. Returns after completion. */
     uintptr_t (*execute)(void *encoder, const Gr135JpegArgs *args);
     void *restore_context;
@@ -82,6 +93,7 @@ typedef enum {
 typedef struct {
     Gr135EncodeState state;
     const void *shot;
+    const Gr135JpegConfig *volatile submitting;
     Gr135Bytes streams[3];
     Gr135ImageGeometry images[3];
 } Gr135EncodedPhoto;

@@ -52,15 +52,12 @@ export function hdrOn(s: State = state): boolean { return !!s.hdr && !!s.info?.f
 export function filmEdge135Offered(s: State = state): boolean {
   return s.model === 'HDF' && !!s.info?.features.filmEdge135;
 }
-export function setFilmEdge135(filmEdge135: boolean): void {
+export function setFilmEdge135(filmEdge135: boolean, stocks?: readonly string[]): void {
   if (filmEdge135 && !filmEdge135Offered()) return;
-  set({ filmEdge135 }); scheduleSave();
+  const filmEdge135Stocks = filmEdge135 && stocks ? savedFilmEdgeStocks(stocks) : state.filmEdge135Stocks;
+  set({ filmEdge135, filmEdge135Stocks }); scheduleSave();
 }
 export function filmEdge135On(s: State = state): boolean { return s.filmEdge135 && filmEdge135Offered(s); }
-export function setFilmEdge135Stocks(ids: string[]): void {
-  if (!filmEdge135On()) return;
-  set({ filmEdge135Stocks: savedFilmEdgeStocks(ids) }); scheduleSave();
-}
 export function setHlgPhoto(hlgPhoto: boolean): void {
   if (hlgPhoto && !hlgPhotoOffered()) return;
   if (hlgPhoto && state.extras.length >= MAX_EXTRA_SLOTS) { toast(t('hlgNeedSlot', { n: MAX_EXTRA_SLOTS }), 'info'); return; }
@@ -225,7 +222,7 @@ export function setAdjSlots(adjSlots: number): void {
 /** The ADJ lever slots the build gets (5: none added). */
 export function adjSlotsOf(s: State = state): number { const max = s.info?.features.maxAdjSlots ?? 5; return s.adjSlots > 5 && s.adjSlots <= max ? s.adjSlots : 5; }
 /** Any addition that is not a slot or a ratio. */
-export function extrasOn(s: State = state): boolean { return !!brightAutoOf(s) || exposurePreviewOn(s) || filmGrainOn(s) || flashTtlOn(s) || handheldNightOn(s) || subjectAfOn(s) || lockProtectOn(s) || modernThemeOn(s) || afDistanceOn(s) || videoAfOn(s) || dimLightAfOn(s) || awbLearnOn(s) || wbPerLookOn(s) || hlgPhotoOn(s) || customsFirstOn(s) || lookMenuOn(s) || movieExposureOn(s) || sensorShiftOn(s) || movie4kOn(s) || movieSrOn(s) || distanceFeetOn(s) || constantLightOn(s) || softOn(s) || !!s.dateStamp || monoUnlockOn(s) || hasLookLayout(s) || directFlashOn(s) || adjSlotsOf(s) > 5 || hdrOn(s) || (filmEdge135On(s) && s.filmEdge135Stocks.length > 0) || batteryOn(s) || (!!customGridOf(s) || (!!s.customGrid && !!s.info?.features.framing && framingValuesOn(s))) || shadowLearnOn(s); }
+export function extrasOn(s: State = state): boolean { return !!brightAutoOf(s) || exposurePreviewOn(s) || filmGrainOn(s) || flashTtlOn(s) || handheldNightOn(s) || subjectAfOn(s) || lockProtectOn(s) || modernThemeOn(s) || afDistanceOn(s) || videoAfOn(s) || dimLightAfOn(s) || awbLearnOn(s) || wbPerLookOn(s) || hlgPhotoOn(s) || customsFirstOn(s) || lookMenuOn(s) || movieExposureOn(s) || sensorShiftOn(s) || movie4kOn(s) || movieSrOn(s) || distanceFeetOn(s) || constantLightOn(s) || softOn(s) || !!s.dateStamp || monoUnlockOn(s) || hasLookLayout(s) || directFlashOn(s) || adjSlotsOf(s) > 5 || hdrOn(s) || filmEdge135On(s) || batteryOn(s) || (!!customGridOf(s) || (!!s.customGrid && !!s.info?.features.framing && framingValuesOn(s))) || shadowLearnOn(s); }
 const MINUS = '\u2212';
 const strengthLabel = (st: SoftFocusStrength | 'custom'): string => t(st === 'weak' ? 'softWeak' : st === 'medium' ? 'softMedium' : st === 'strong' ? 'softStrong' : 'softCustom');
 /** "−2 weak / −3 medium" (−1 first), for confirmations and the copies page. */

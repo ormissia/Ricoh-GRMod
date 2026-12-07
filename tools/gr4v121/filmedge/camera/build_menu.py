@@ -16,6 +16,7 @@ EXPORTS = (
     "fm_read",
     "fm_counters",
     "fm_format",
+    "fm_title",
     "fm_save",
     "fm_disable",
     "fm_preview_refresh",

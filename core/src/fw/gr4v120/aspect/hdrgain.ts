@@ -279,7 +279,9 @@ function filmCaptureContext(patch: Patch, menu: FilmSettings, hdrGainMap: boolea
     menu.read, hdrGainMap ? HDR_SWITCH_BYTE : 0, adr(0x550832a8), APP, SPEC_MODEL, MODEL_NUMBER,
     hlgStyle === undefined ? 0 : FRAME_LOOK, hlgStyle ?? 0,
     adr(0x538f6604), adr(0x538f6a28), adr(0x538f666c)];
-  return { beforeEncoder, body, afterEncoder: [...filmCaptureBudgetMethods(patch), menu.counters] };
+  // 1.21's EXIF tables for aperture (tenths), shutter (fractions) and ISO.
+  return { beforeEncoder, body, afterEncoder: [...filmCaptureBudgetMethods(patch), menu.counters,
+    0x5401e280, 0x5401e484, 0x5401e574] };
 }
 
 /** Marks the context ('HDR1') so that a built file can be told apart. */

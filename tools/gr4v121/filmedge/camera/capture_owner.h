@@ -2,6 +2,7 @@
 #ifndef GR135_CAPTURE_OWNER_H
 #define GR135_CAPTURE_OWNER_H
 #include "capture_input.h"
+#include "pending_review.h"
 
 typedef struct Gr135NativeBudget Gr135NativeBudget;
 
@@ -10,7 +11,7 @@ typedef struct {
     Gr135EncodedPhoto encoded;
     const void *volatile shooting_info;
     const Gr135NativeBudget *native;
-    uint32_t requested_bytes;
+    uint32_t requested_bytes, review_shot;
     uint32_t *pending_counter, exposure;
     uint8_t use_original_layout;
 } Gr135CaptureOwner;
@@ -18,6 +19,7 @@ typedef struct {
 /* RecipeBrowser permits 100 live ShootingInfo attachments, released by photo. */
 typedef struct {
     Gr135CaptureOwner photos[100];
+    Gr135ReviewCache review;
 } Gr135Bridge;
 
 struct Gr135NativeBudget {
@@ -42,6 +44,7 @@ uint32_t gr135_capture_maximum(Gr135Bridge *b, const Gr135NativeBudget *native, 
 uint32_t gr135_capture_target(Gr135Bridge *b, const Gr135NativeBudget *native, void *calculator, const void *shot,
                               void *recipe);
 Gr135CaptureOwner *gr135_capture_owner(Gr135Bridge *b, const Gr135JpegConfig *cfg);
+uint32_t gr135_capture_review_shot(Gr135Bridge *b, const void *shot);
 int gr135_capture_restore(Gr135Bridge *b, const Gr135NativeBudget *native, void *recipe, const void *shot,
                           const uint8_t *base);
 int gr135_capture_store(Gr135Bridge *b, const void *shot, unsigned slot, Gr135StoreImage *record);

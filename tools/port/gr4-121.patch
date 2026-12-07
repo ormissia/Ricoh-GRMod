@@ -588,7 +588,20 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
  
  /* A picture as the image pipeline describes it (0x20 bytes; as in tools/gr4v121/datestamp/datestamp.c). */
  struct picture {
-@@ -63,7 +64,7 @@
+@@ -58,12 +59,20 @@
+   u8 tail[4];
+ };
+
++#ifdef HDR_FILM_CANVAS
++/* The compositor supplies the original image rectangle and any artwork over it in stored coordinates. */
++struct frame_area {
++  u16 left, top, width, height;
++  u16 art_left, art_top, art_width, art_height;
++};
++#endif
++
+ struct ctx {
+   void (*flush)(u32 addr, u32 n);   /* 0x53000930: clean and invalidate data cache lines (64 bytes) */
    void *(*alloc)(u32 n);            /* 0x53909154 */
    void (*free)(void *p);            /* 0x53909190 */
    void *volatile *state;            /* a zero-filled word before the heap */
@@ -597,7 +610,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
    const u8 *zigzag;                 /* 64: natural index of the k-th coefficient in zigzag order */
    const u32 *recip;                 /* 64, natural order: (2^20 + d/2) / d, d = 8 x quantiser */
    const u16 *half;                  /* 64, natural order: d / 2 */
-@@ -89,10 +90,8 @@
+@@ -89,10 +98,8 @@
  #define NW 4                /* writers known */
  #define SEG_MAX 1536
  #define OUT_CAP (384u << 10)
@@ -609,7 +622,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
  #define STREAM_MAX 0x08000000u
  #define STATE_MAGIC 0x31524448u   /* 'HDR1' */
  #define NDIAG 96
-@@ -140,18 +139,28 @@
+@@ -140,18 +147,28 @@
    u32 seq, use;
    struct entry e[NE];
    struct wslot w[NW];
@@ -640,7 +653,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
    return 0;
  }
  
-@@ -204,13 +213,27 @@
+@@ -204,13 +221,27 @@
    s->lock = 0;
  }
  
@@ -675,7 +688,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
    }
    return h;
  }
-@@ -252,7 +275,8 @@
+@@ -252,7 +283,8 @@
  /* The state; `create`: 1 the encode step, 2 the block count (diagnostic builds). Diagnostic builds
   * also take the word over when it holds something that is not a state (it is ours alone). */
  static struct state *get_state(const struct ctx *k, int create) {
@@ -685,7 +698,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
    u32 raw = (u32)s;
    if (s) {
      if (ram(s) && !((u32)s & 3u) && s->magic == STATE_MAGIC) return s;
-@@ -266,8 +290,155 @@
+@@ -266,8 +298,155 @@
    s->d[D_STATE_RAW] = raw;
    s->d[D_STATE_BY] = (u32)create;
    s->d[D_STATE_AT] = (u32)s;
@@ -843,7 +856,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
  }
  
  /* ---------------------------------------------------------------- JPEG encoder (greyscale, baseline) */
-@@ -277,15 +448,23 @@
+@@ -277,15 +456,23 @@
    u32 pos, cap;
    u32 acc, n;
    int over;
@@ -872,7 +885,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
  }
  
  static void put_bits(struct bits *b, u32 code, u32 len) {
-@@ -405,11 +584,99 @@
+@@ -405,11 +592,131 @@
    if (run) put_bits(b, k->ac[0] & 0xffffu, k->ac[0] >> 16);
  }
  
@@ -882,6 +895,9 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
 +  const struct raw_scene *scene;
 +  u32 left, top, dx, dy, scale;
 +  u32 first_x, last_x, first_y, last_y;
++#ifdef HDR_FILM_CANVAS
++  u32 art_first_x, art_last_x, art_first_y, art_last_y;
++#endif
 +};
 +
 +/* Coordinates are pixel centres relative to this shot's photographic window, in Q16. */
@@ -913,6 +929,11 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
 +    u32 qy = grid_coord(y, v->dy, v->scene->rows);
 +    for (u32 i = 0; i < 32; i++) {
 +      u32 x = (2 * i + 1) * w / 64;
++#ifdef HDR_FILM_CANVAS
++      u32 gx = (v->left+x)/4, gy = (v->top+y)/4;
++      if (gy >= v->art_first_y && gy < v->art_last_y && gx >= v->art_first_x && gx < v->art_last_x)
++        continue;
++#endif
 +      u32 pos = (v->top + y) * p->stride + v->left + x;
 +      const u8 *chroma = p->c + (pos & ~1u);
 +      flush(k, p->y + pos, 1);
@@ -937,18 +958,42 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
 +}
 +
 +static struct gain_view gain_window(const struct ctx *k, const struct picture *p, u32 inner, const struct raw_scene *scene) {
++#ifdef HDR_FILM_CANVAS
++  u32 w = p->width, h = p->height;
++#else
 +  u32 w = inner & 65535u, h = inner >> 16;
++#endif
 +  struct gain_view v;
 +  v.scene = scene;
 +  v.first_x = v.first_y = v.left = v.top = v.dx = v.dy = 0;
 +  v.last_x = (p->width + 3u) / 4; v.last_y = (p->height + 3u) / 4;
 +  v.scale = 256;
++#ifdef HDR_FILM_CANVAS
++  v.art_first_x = v.art_last_x = v.art_first_y = v.art_last_y = 0;
++  const struct frame_area *area = (const struct frame_area *)(uintptr_t)inner;
++  if (area) {
++    w = area->width; h = area->height;
++    v.left = area->left; v.top = area->top;
++    /* Keep a zero gain JPEG block and bilinear support next to each added edge. */
++    if (v.left) v.first_x = (v.left + 35) / 32 * 8;
++    if (v.top) v.first_y = (v.top + 35) / 32 * 8;
++    if (v.left+w < p->width) v.last_x = (v.left+w-4) / 32 * 8;
++    if (v.top+h < p->height) v.last_y = (v.top+h-4) / 32 * 8;
++    if (area->art_width && area->art_height) {
++      v.art_first_x = area->art_left > 4 ? (area->art_left-4) / 32 * 8 : 0;
++      v.art_first_y = area->art_top > 4 ? (area->art_top-4) / 32 * 8 : 0;
++      v.art_last_x = (area->art_left+area->art_width+35u) / 32 * 8;
++      v.art_last_y = (area->art_top+area->art_height+35u) / 32 * 8;
++    }
++  }
++#else
 +  if (w && h && w < p->width && h < p->height) {
 +    v.left = (p->width - w) / 2; v.top = (p->height - h) / 2;
 +    /* Keep complete zero DC/AC blocks plus a gain texel of bilinear support at every film edge. */
 +    v.first_x = (v.left + 4 + 31) / 32 * 8; v.first_y = (v.top + 4 + 31) / 32 * 8;
 +    v.last_x = (v.left + w - 4) / 32 * 8; v.last_y = (v.top + h - 4) / 32 * 8;
 +  } else { w = p->width; h = p->height; }
++#endif
 +  if (scene) {
 +    v.dx = quotient(scene->w << 13, w);
 +    v.dy = quotient(scene->h << 13, h);
@@ -975,7 +1020,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
    for (r = 0; r < 4; r++) {
      u32 y = gy * 4 + r;
      if (y >= H) y = H - 1;
-@@ -425,7 +692,7 @@
+@@ -425,7 +732,7 @@
        u32 a = q0[x], b = q1[x], c = q2[x], d = q3[x], acc;
        acc = (a & 0x00ff00ffu) + ((a >> 8) & 0x00ff00ffu) + (b & 0x00ff00ffu) + ((b >> 8) & 0x00ff00ffu)
            + (c & 0x00ff00ffu) + ((c >> 8) & 0x00ff00ffu) + (d & 0x00ff00ffu) + ((d >> 8) & 0x00ff00ffu);
@@ -984,7 +1029,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
      }
    }
    for (; x < gw; x++) {
-@@ -436,32 +703,101 @@
+@@ -436,32 +743,115 @@
          if (xx >= W) xx = W - 1;
          sum += rows[r][xx];
        }
@@ -992,17 +1037,31 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
 +    row[x] = (u8)((sum + 8) >> 4);
 +  }
 +  for (x = 0; x < v->first_x; x++) row[x] = 0;
++#ifdef HDR_FILM_CANVAS
++  int artwork = gy >= v->art_first_y && gy < v->art_last_y;
++#endif
 +  if (samples) {
 +    const struct raw_scene *s = v->scene;
 +    u32 qy = grid_coord(gy * 4 + 2 - v->top, v->dy, s->rows);
 +    for (; x < v->last_x; x++) {
++#ifdef HDR_FILM_CANVAS
++      if (artwork && x >= v->art_first_x && x < v->art_last_x) {
++        samples[x] = (struct gain_sample){0, row[x]};
++        continue;
++      }
++#endif
 +      u32 qx = grid_coord(x * 4 + 2 - v->left, v->dx, s->cols);
 +      u32 raw = (linear_sample(s, qx, qy) * v->scale + 128) >> 8;
 +      samples[x].luma = row[x];
 +      samples[x].gain = k->code[512 + (raw < 255 ? raw : 255) * 256 + row[x]];
 +    }
 +  } else {
-+    for (; x < v->last_x; x++) row[x] = k->code[row[x]];
++    for (; x < v->last_x; x++) {
++#ifdef HDR_FILM_CANVAS
++      if (artwork && x >= v->art_first_x && x < v->art_last_x) { row[x] = 0; continue; }
++#endif
++      row[x] = k->code[row[x]];
++    }
 +  }
 +  for (; x < gw; x++) row[x] = 0;
 +}
@@ -1094,7 +1153,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
        for (x = gw; x < bw; x++) row[x] = row[gw - 1];
      }
      for (x = 0; x < bw; x += 8) block(k, &b, strip + x, bw, &prev);
-@@ -469,6 +805,8 @@
+@@ -469,6 +859,8 @@
    k->free(strip);
    if (b.over) return 0;
    flush_bits(&b);
@@ -1103,7 +1162,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
    if (b.over || b.pos + 2 > cap) return 0;
    out[b.pos++] = 0xff;
    out[b.pos++] = 0xd9;
-@@ -477,12 +815,11 @@
+@@ -477,12 +869,11 @@
  
  /* ---------------------------------------------------------------- after the encoder */
  
@@ -1118,7 +1177,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
    struct entry *e = 0;
    if (!s) return;
    s->d[D_POST_CALLS]++;
-@@ -501,7 +838,8 @@
+@@ -501,7 +892,8 @@
      for (i = 0; i < ng; i++) k->free(gone[i]);
    }
    if (!ram(config) || ((u32)config & 3u)) { s->d[D_POST_REASON] = 2; return; }
@@ -1128,7 +1187,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
    for (i = 0; i < 4; i++) {
      const u32 *d = (const u32 *)config[((0x5450584cu >> (8 * i)) & 0xffu) >> 2];
      u8 *a;
-@@ -515,8 +853,9 @@
+@@ -515,8 +907,9 @@
      s->d[D_CAND + 3 * i + 1] = (u32)a;
      s->d[D_CAND + 3 * i + 2] = len;
      if (st || !ram(a) || !ram(a + len) || len < STREAM_MIN || len > STREAM_MAX) continue;
@@ -1140,7 +1199,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
      if (!dd) continue;
      st = a; slen = len; dims = dd;
    }
-@@ -530,35 +869,41 @@
+@@ -530,35 +923,41 @@
      if ((q->width | (u32)q->height << 16) == dims) { p = q; break; }
    }
    if (!p) { s->d[D_POST_REASON] = 4; return; }
@@ -1205,7 +1264,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
    for (i = 0; i < NE; i++) if (!s->e[i].used) { e = &s->e[i]; break; }
    if (!e) {
      for (i = 0; i < NE; i++) {
-@@ -572,6 +917,7 @@
+@@ -572,6 +971,7 @@
      e->seq = ++s->seq;
      e->fp = fp;
      e->dims = dims;
@@ -1213,7 +1272,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
      e->gm = gm;
      e->gm_len = n;
      e->pins = 0;
-@@ -579,7 +925,9 @@
+@@ -579,7 +979,9 @@
      e->used = 1;
    }
    unlock(s);
@@ -1223,7 +1282,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
    if (!e) { k->free(gm); s->d[D_POST_REASON] = 10; return; }
    if (old) k->free(old);
    s->d[D_POST_GMLEN] = n;
-@@ -722,10 +1070,11 @@
+@@ -722,10 +1124,11 @@
    if (b[0] != 0 || b[3] != H || !ram(hdr) || !ram(A) || !ram(A + M) || H < 64 || H > 0x20000u) reason = 1;
    else if (M < STREAM_MIN || M > STREAM_MAX) reason = 3;
    else {
@@ -1237,7 +1296,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
      else p = i == 2 ? 2 : 0;
    }
    if (reason) {
-@@ -745,8 +1094,7 @@
+@@ -745,8 +1148,7 @@
      }
      return tail(k, s, self, b);
    }
@@ -1247,7 +1306,7 @@ diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
    s->d[D_W_FP] = fp; s->d[D_W_DIMS] = dims; s->d[D_W_M] = M;
    if (!lock(s)) {
      s->d[D_W_REASON] = 6;
-@@ -759,10 +1107,17 @@
+@@ -759,10 +1161,17 @@
      w->self = self;
    }
    w->use = ++s->use;

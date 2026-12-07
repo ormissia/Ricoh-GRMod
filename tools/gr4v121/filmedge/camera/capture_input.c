@@ -205,10 +205,12 @@ uintptr_t gr135_capture_encode(const Gr135CaptureServices *s, const Gr135ShotPla
     void *pool = NULL;
     uint8_t *base = NULL;
     int ready = 0;
+    GrBorderLayout border = {p->width, p->height, p->orientation, p->photo, p->artwork};
     if (inputs(cfg, source) && source[0].width == p->source_width && source[0].height == p->source_height &&
-        p->frame && gr_film_open(&film, (int)source[0].width, (int)source[0].height, p->stock.data, p->stock.bytes,
-                                 p->frame, s->raster_memory) &&
-        film.width == p->width && film.height == p->height && p->width <= (UINT16_MAX & ~63u)) {
+        p->width <= (UINT16_MAX & ~63u) &&
+        (p->gr_style || (p->frame && gr_film_open(&film, source[0].width, source[0].height, p->stock.data,
+                                                 p->stock.bytes, p->frame, s->raster_memory) &&
+                          film.width == p->width && film.height == p->height))) {
         unsigned w[3] = {p->width, source[1].width, source[2].width};
         unsigned h[3] = {p->height, source[1].height, source[2].height};
         const uint64_t total = 2ull * ((w[0] + 63) & ~63u) * h[0] + 2u * (768u * 480u + 192u * 120u);
@@ -224,10 +226,15 @@ uintptr_t gr135_capture_encode(const Gr135CaptureServices *s, const Gr135ShotPla
             }
             active[0] = (FilmRect){0, 0, p->width, p->height};
             sync_frame(s, source);
-            ready = gr135_frame422(&film, source, fresh) && gr135_preview422(fresh, fresh + 1, active + 1) &&
+            int drawn = p->gr_style ? gr_border_draw(p->gr_style, &border, &p->exposure, source, fresh)
+                                    : gr135_frame422(&film, source, fresh);
+            ready = drawn && gr135_preview422(fresh, fresh + 1, active + 1) &&
                     gr135_preview422(fresh, fresh + 2, active + 2);
-            if (ready)
+            if (ready) {
+                if (s->preview_ready)
+                    s->preview_ready(s->restore_context, fresh + 1, active[1]);
                 sync_bytes(s, base, (uint32_t)total);
+            }
         }
     }
     film135_destroy(&film);
@@ -252,7 +259,9 @@ uintptr_t gr135_capture_encode(const Gr135CaptureServices *s, const Gr135ShotPla
         local.pictures[i] = pictures + i;
         reserved[i] = (Gr135Bytes){local.outputs[i]->data, local.outputs[i]->capacity};
     }
+    __atomic_store_n(&result->submitting, &local, __ATOMIC_RELEASE);
     uintptr_t native_result = s->execute(encoder, &call);
+    __atomic_store_n(&result->submitting, NULL, __ATOMIC_RELEASE);
     int complete = 1;
     for (int i = 0; i < 3; ++i)
         complete &= completed(s, local.outputs[i], reserved[i], pictures[i].width, pictures[i].height);

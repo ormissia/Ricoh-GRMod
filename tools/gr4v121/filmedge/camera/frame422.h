@@ -12,6 +12,14 @@ typedef struct {
     unsigned width, height, stride;
 } GrFrame422;
 
+typedef struct {
+    uint8_t y, cb, cr;
+} GrColor422;
+
+GrColor422 gr422_color(unsigned r, unsigned g, unsigned b);
+/* Copy the stored photo into its rectangle, filling the remaining pixels with a solid matte. */
+int gr422_matte(const GrFrame422 *source, GrFrame422 *destination, FilmRect photo, GrColor422 color);
+
 /* The caller owns disjoint image planes and publishes the destination only on success. */
 int gr135_frame422(Film135 *film, const GrFrame422 *source, GrFrame422 *destination);
 int gr135_preview422(const GrFrame422 *framed, GrFrame422 *destination, FilmRect *active);

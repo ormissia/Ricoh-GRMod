@@ -173,7 +173,6 @@ export async function outputFirmware(dest: Dest, stock = false): Promise<void> {
   const hdr = !stock && hdrOn();
   const filmEdge135 = !stock && filmEdge135On();
   const filmEdge135Stocks = state.filmEdge135Stocks;
-  if (filmEdge135 && !filmEdge135Stocks.length) { toast(t('filmEdgeEmpty'), 'info'); return; }
   const hlgPhoto = !stock && hlgPhotoOn();
   const exposurePreview = !stock && exposurePreviewOn();
   const ratioShade = !stock && ratioShadeOn(state, ratios);

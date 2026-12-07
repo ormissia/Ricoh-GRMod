@@ -273,7 +273,7 @@ export interface FirmwareSummary {
   /** True when the file writes an HDR gain map into the JPEGs (0.8.6 test builds). */
   hdrGainMap?: boolean;
   filmEdge135?: boolean;
-  /** The 135 stocks in camera-menu order, excluding Off. */
+  /** The film stocks in camera-menu order. Empty when only GR borders are included. */
   filmEdge135Stocks?: string[];
   /** True when the file has exposure preview as a camera setting (0.8.11). */
   exposurePreview?: boolean;
@@ -360,9 +360,9 @@ export interface BuildOptions {
   directFlash?: boolean;
   /** An HDR gain map in every JPEG (0.8.6 test builds, see `aspect/hdrgain.ts`). */
   hdrGainMap?: boolean;
-  /** Extend a GR IV HDF 1.21 single SDR photograph at its actual aspect ratio. */
+  /** Add the 135, 120 and GR border menu on GR IV HDF 1.21. */
   filmEdge135?: boolean;
-  /** Stocks offered in the camera menu, in the supplied order. Omit to include the full catalog. */
+  /** Stocks in camera-menu order. Omit for the full catalog, or pass [] for GR only. */
   filmEdge135Stocks?: string[];
   /** ADJ lever slots: 5 (the camera's, default) to 8; set in the camera (Customize Settings). GR IV only. */
   adjSlots?: number;

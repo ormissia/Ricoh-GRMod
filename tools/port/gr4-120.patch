@@ -2510,15 +2510,17 @@ diff --git a/core/src/fw/gr4v120/aspect/filmedge-menu.ts b/core/src/fw/gr4v120/a
 new file mode 100644
 --- /dev/null
 +++ b/core/src/fw/gr4v120/aspect/filmedge-menu.ts
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,304 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +import { FILMEDGE_CATALOG } from '../../gr4v121/aspect/filmedge-catalog';
-+import { filmEdgeLists } from '../../gr4v121/aspect/filmedge-selection';
++import { FILMEDGE_FORMAT_NAMES, GR_BORDER_STYLES, filmEdgeLists } from '../../gr4v121/aspect/filmedge-selection';
 +import {
 +  FILM_COVER_SIZE, FILM_FORMAT_ICON_WIDTH, FILM_ROW_ICON_SIZE, filmEdgeCoverIndex, filmEdgeCoverRgba, filmEdgeFormatRgba,
 +} from '../../gr4v121/aspect/filmedge-covers';
 +import { FILM_MENU_CODE, FILM_MENU_EXPORTS } from '../../gr4v121/aspect/filmedge-menu-code';
 +import { FILM_PREVIEW_WIDTH, FILM_PREVIEW_HEIGHT, filmEdgePreviewIndex, filmEdgePreviewRgba } from '../../gr4v121/aspect/filmedge-previews';
++import { grBorderPreview, grBorderRgba } from '../../gr4v121/aspect/gr-border-images';
++import { GR_BORDER_FORMAT_ICON, GR_BORDER_ICONS } from '../../gr4v121/aspect/gr-border-previews';
 +import { FirmwareError } from '../../types';
 +import { appendAdjFunction } from './adjslots';
 +import { SHUTDOWN_PICTURE_ID } from './shutdown';
@@ -2536,46 +2538,57 @@ new file mode 100644
 +const FIRST_STOCK_MENU = FILMEDGE_MENU_ID + 16;
 +const TITLE = 1100;
 +const FORMAT_TITLE = TITLE + FILMEDGE_CATALOG.length + 1;
-+const FORMAT_NAMES = ['135', '120'] as const;
++const GR_FORMAT = 2;
++const GR_SELECTION = 0x100;
 +// Above the Modern skin's 66 contiguous slots and below the end of the native icon catalog.
 +const FORMAT_ICON = 1216;
 +const COVER_ICON = FORMAT_ICON + 2;
++const GR_FORMAT_ICON = 1260;
++const GR_STYLE_ICON = GR_FORMAT_ICON + 1;
 +const NAMES = [
 +  'Okraj filmu', 'Filmkant', 'Film Border', 'Filmin reunus', 'Bordure de film', 'Filmrand', 'Περιθώριο φιλμ',
 +  'Filmszegély', 'Bordo pellicola', 'フィルム枠', '필름 테두리', 'Filmrand', 'Ramka filmu', 'Borda do filme',
 +  'Рамка плёнки', '边框', 'Borde de película', 'Filmkant', 'ขอบฟิล์ม', '邊框', 'Film kenarı',
 +];
++const grName = ([english, simplified, traditional]: typeof GR_BORDER_STYLES[number]) =>
++  NAMES.map((_, i) => i === 15 ? simplified : i === 19 ? traditional : english);
++const formatIconId = (f: number) => f === GR_FORMAT ? GR_FORMAT_ICON : FORMAT_ICON + f;
 +
 +const load = (reg: string, value: number): string => `movw ${reg}, #${value & 65535}; movt ${reg}, #${value >>> 16}`;
 +const arm = (p: Patch, source: string): number => p.append((at) => assembleWords(source, at), 16);
 +
 +export function filmEdgeMenu(patch: Patch, choices: number[]) {
-+  const { formats, stocks } = filmEdgeLists(choices);
++  const { formats: filmFormats, stocks } = filmEdgeLists(choices);
++  const formats = [...filmFormats, GR_FORMAT];
++  const rows = [...stocks, GR_BORDER_STYLES.map((_, i) => i + 1)];
 +  const membership = new Uint8Array(128);
-+  const coverIds = new Array<number>((FILMEDGE_CATALOG.length + 1) * 2).fill(ICON_OFF);
-+  for (const f of formats) for (const id of stocks[f]) {
++  const coverIds = new Array<number>(GR_SELECTION + GR_BORDER_STYLES.length + 1).fill(ICON_OFF);
++  for (const f of filmFormats) for (const id of stocks[f]) {
 +    membership[id] |= 1 << f;
 +    coverIds[2 * id + f] = COVER_ICON + filmEdgeCoverIndex(id, f === 1);
 +  }
++  GR_BORDER_STYLES.forEach((_, i) => { coverIds[GR_SELECTION + i + 1] = GR_STYLE_ICON + i; });
 +  const covers = patch.append(u16le(coverIds), 4);
-+  const banks = stocks.map((rows) => patch.append(Uint8Array.from(rows), 4));
++  const banks = rows.map((list) => patch.append(Uint8Array.from(list), 4));
 +  const supported = patch.append(membership, 4);
 +  // The final installer fills the state pointer's RAM address after the other features reserve their storage.
-+  const context = patch.append(u32le([0, ...banks, ...stocks.map((rows) => rows.length), supported, 0, 0, TITLE, FORMAT_TITLE]), 4);
++  const context = patch.append(u32le([0, ...banks, ...rows.map((list) => list.length), supported,
++    0, 0, 0, TITLE, FORMAT_TITLE, FORMAT_TITLE + GR_FORMAT, TEXT_OFF]), 4);
 +  const code = patch.append(Uint8Array.from(atob(FILM_MENU_CODE), (s) => s.charCodeAt(0)), 16);
 +  const callback = (name: keyof typeof FILM_MENU_EXPORTS) =>
 +    arm(patch, `${load('r0', context)}; b #${code + FILM_MENU_EXPORTS[name]}`);
 +  const read = callback('fm_read'), counters = callback('fm_counters');
-+  const format = callback('fm_format');
++  const format = callback('fm_format'), title = callback('fm_title');
 +  const disable = callback('fm_disable'), save = callback('fm_save');
-+  const formatIcon = arm(patch, `push {r4, lr}; bl #${format}; movw r1, #${FORMAT_ICON}; add r0, r1, r0; pop {r4, pc}`);
++  const formatIcon = arm(patch, `push {r4, lr}; bl #${format}; movw r1, #${FORMAT_ICON}
++    cmp r0, #${GR_FORMAT}; addlo r0, r1, r0; movwge r0, #${GR_FORMAT_ICON}; pop {r4, pc}`);
 +  const stockIcon = arm(patch, `push {r4, lr}; bl #${read}; ${load('r1', covers)}
 +    add r1, r1, r0, lsl #1; ldrh r0, [r1]; pop {r4, pc}`);
 +  const draw = arm(patch, `push {r4, r5, r6, lr}; mov r4, r1; bl #${formatIcon}; mov r5, r0
 +    bl #${stockIcon}; mov r2, r0; mov r1, r5; mov r0, r4; bl #${TOP_SET_TWO_ICONS}
 +    mov r0, r4; movw r1, #${TITLE}; pop {r4, r5, r6, lr}; b #${TOP_SET_TITLE}`);
 +  const line: StillLine = { id: FILMEDGE_MENU_ID, after: null, draw, hdfOnly: true };
-+  return { choices, formats, stocks, context, code, read, counters, disable, save, line };
++  return { choices, formats, rows, context, code, read, counters, disable, save, title, line };
 +}
 +
 +type FilmMenu = ReturnType<typeof filmEdgeMenu>;
@@ -2595,47 +2608,63 @@ new file mode 100644
 +  return { id, w, h, px };
 +}
 +
-+function addFilmPreviews(p: Patch, iconbin: Uint8Array, m: FilmMenu): Uint8Array {
++function addBorderPreviews(p: Patch, iconbin: Uint8Array, m: FilmMenu): Uint8Array {
 +  const images = new Map<string, ReturnType<typeof stockPreviewIcon>>();
 +  const covers = new Set<number>();
 +  // Ratio, flash and shutdown icons may already occupy slots below the battery icons.
 +  let next = 800;
-+  m.stocks.forEach((choices, format) => {
++  const allocate = () => {
++    while (next < BATTERY_ICON_ID && p.word(ICON_CATALOG + next * 4) !== 0) next++;
++    if (next >= BATTERY_ICON_ID) throw new FirmwareError('no-space', 'No icon slot for the border preview');
++    return next++;
++  };
++  const grPreviews: ReturnType<typeof stockPreviewIcon>[] = [];
++  m.rows.forEach((choices, format) => {
 +    if (!choices.length) return;
 +    const ids = choices.map(choice => {
++      if (format === GR_FORMAT) {
++        const { width: w, height: h, rgba: px } = grBorderPreview(choice - 1);
++        const id = allocate();
++        grPreviews.push({ id, w, h, px });
++        return id;
++      }
 +      const cover = filmEdgeCoverIndex(choice, format === 1), swatch = filmEdgePreviewIndex(choice, format === 1);
 +      covers.add(cover);
 +      const key = `${cover}/${swatch}`;
 +      let image = images.get(key);
 +      if (!image) {
-+        while (next < BATTERY_ICON_ID && p.word(ICON_CATALOG + next * 4) !== 0) next++;
-+        if (next >= BATTERY_ICON_ID) throw new FirmwareError('no-space', 'No icon slot for the film border preview');
-+        image = stockPreviewIcon(next++, cover, swatch);
++        image = stockPreviewIcon(allocate(), cover, swatch);
 +        images.set(key, image);
 +      }
 +      return image.id;
 +    });
-+    p.setWord(m.context + 24 + 4 * format, p.append(u16le(ids), 4), 'film stock preview icons in row order');
++    p.setWord(m.context + 32 + 4 * format, p.append(u16le(ids), 4), 'border preview icons in row order');
 +  });
 +  const rowIcons = m.formats.map(format => ({
-+    id: FORMAT_ICON + format, w: FILM_FORMAT_ICON_WIDTH, h: FILM_ROW_ICON_SIZE, px: filmEdgeFormatRgba(format === 1),
++    id: formatIconId(format), w: FILM_FORMAT_ICON_WIDTH, h: FILM_ROW_ICON_SIZE,
++    px: format === GR_FORMAT ? grBorderRgba(GR_BORDER_FORMAT_ICON) : filmEdgeFormatRgba(format === 1),
 +  }));
 +  for (const cover of covers) {
 +    const id = COVER_ICON + cover;
-+    if (ICON_CATALOG + id * 4 >= TEXT_CATALOG) throw new FirmwareError('no-space', 'No icon slot for the film stock cover');
++    if (id >= GR_FORMAT_ICON) throw new FirmwareError('no-space', 'No icon slot for the film stock cover');
 +    rowIcons.push({ id, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: filmEdgeCoverRgba(cover, true) });
 +  }
-+  return addMenuIcons(p, iconbin, [...images.values(), ...rowIcons]);
++  const grIcons = GR_BORDER_ICONS.map((item, i) =>
++    ({ id: GR_STYLE_ICON + i, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: grBorderRgba(item) }));
++  if (ICON_CATALOG + (GR_STYLE_ICON + grIcons.length) * 4 > TEXT_CATALOG)
++    throw new FirmwareError('no-space', 'No icon slot for the GR border');
++  return addMenuIcons(p, iconbin, [...images.values(), ...grPreviews, ...rowIcons, ...grIcons]);
 +}
 +
-+function installStockPreview(p: Patch, m: FilmMenu): void {
++function installBorderPreview(p: Patch, m: FilmMenu): void {
 +  const endScreen = 0x020000c4, initRows = 0x53225c9c, listInit = 0x5359453c;
 +  const rowsAt = 0x53225c5c, existingRows = p.word(rowsAt) & 0xff;
 +  expectWord(p, rowsAt, 0xe3a02000 | existingRows);
 +  expectWord(p, initRows, branchWord(initRows, listInit, 14, true));
-+  if (m.choices.length > existingRows) {
-+    const types = p.append(new Uint8Array(m.choices.length).fill(0x15), 4);
-+    const init = arm(p, `${load('r1', types)}; mov r2, #${m.choices.length}; b #${listInit}`);
++  const capacity = Math.max(...m.rows.map(list => list.length));
++  if (capacity > existingRows) {
++    const types = p.append(new Uint8Array(capacity).fill(0x15), 4);
++    const init = arm(p, `${load('r1', types)}; mov r2, #${capacity}; b #${listInit}`);
 +    p.setWord(initRows, branchWord(initRows, init, 14, true), 'End Screen list: capacity for selected films');
 +  }
 +
@@ -2669,9 +2698,11 @@ new file mode 100644
 +  const before = p.word(keys[0]);
 +  if (before >>> 24 !== 0xeb) throw new FirmwareError('unexpected-layout', 'End Screen key map');
 +  const currentId = branchTarget(keys[0], before);
++  const pickerRange = (reg: string, miss: string) => `cmp ${reg}, #${FILMEDGE_FORMAT_NAMES.length}; bhs ${miss}
++    ${FILMEDGE_FORMAT_NAMES.map((_, f) => m.rows[f].length ? '' : `cmp ${reg}, #${f}; beq ${miss}`).join('\n')}`;
 +  const keyMap = arm(p, `push {r4, lr}; bl #${currentId}; ${load('r4', FIRST_STOCK_MENU)}
-+    sub r4, r0, r4; cmp r4, #${m.formats.length}
-+    movwlo r0, #${endScreen & 65535}; movtlo r0, #${endScreen >>> 16}; pop {r4, pc}`);
++    sub r4, r0, r4; ${pickerRange('r4', 'done')}
++    ${load('r0', endScreen)}; done: pop {r4, pc}`);
 +  for (const site of keys) {
 +    expectWord(p, site, branchWord(site, currentId, 14, true));
 +    p.setWord(site, branchWord(site, keyMap, 14, true), 'film stock list: End Screen keys');
@@ -2679,7 +2710,7 @@ new file mode 100644
 +
 +  hookControllerFactory(p, `${load('ip', FILMEDGE_MENU_ID)}; cmp r1, ip
 +    movweq r1, #${SUBMENU_CONTROLLER_ID & 65535}; movteq r1, #${SUBMENU_CONTROLLER_ID >>> 16}; beq prior
-+    ${load('ip', FIRST_STOCK_MENU)}; sub ip, r1, ip; cmp ip, #${m.formats.length}; bhs other
++    ${load('ip', FIRST_STOCK_MENU)}; sub ip, r1, ip; ${pickerRange('ip', 'other')}
 +    add ip, ip, #1; ${load('r1', endScreen)}; b mode
 +    other: ${load('ip', endScreen)}; cmp r1, ip; beq original
 +    ${load('ip', SHUTDOWN_PICTURE_ID)}; cmp r1, ip; bne prior
@@ -2690,18 +2721,19 @@ new file mode 100644
 +export function installFilmEdgeMenu(p: Patch, m: FilmMenu, iconbin: Uint8Array): Uint8Array {
 +  const labels = [
 +    { id: TITLE, names: NAMES },
-+    ...m.formats.map((f) => ({ id: FORMAT_TITLE + f, names: FORMAT_NAMES[f] })),
++    ...m.formats.map((f) => ({ id: FORMAT_TITLE + f, names: FILMEDGE_FORMAT_NAMES[f] })),
 +    ...m.choices.map((id) => ({ id: TITLE + id, names: FILMEDGE_CATALOG[id - 1].name })),
++    ...GR_BORDER_STYLES.map((preset, i) => ({ id: FORMAT_TITLE + GR_FORMAT + i + 1, names: grName(preset) })),
 +  ];
 +  widenTextRows(p, Math.max(...labels.map((x) => x.id)));
 +  installTexts(p, labels);
-+  const icons = addFilmPreviews(p, iconbin, m);
-+  installStockPreview(p, m);
++  const icons = addBorderPreviews(p, iconbin, m);
++  installBorderPreview(p, m);
 +
 +  const rootRows = [
 +    [TEXT_OFF, OFF_ID, 0],
 +    ...m.formats.map((f) => [FORMAT_TITLE + f, FIRST_STOCK_MENU + f,
-+      arm(p, `mov r0, r1; movw r1, #${FORMAT_ICON + f}; b #${SUB_SET_ICON}`)]),
++      arm(p, `mov r0, r1; movw r1, #${formatIconId(f)}; b #${SUB_SET_ICON}`)]),
 +  ];
 +  const sub = submenuTemplate(p), root = new DataView(sub.buffer);
 +  root.setUint16(2, TITLE, true);
@@ -2751,11 +2783,10 @@ new file mode 100644
 +export function installFilmEdgeAdj(p: Patch, m: FilmMenu, fn: number): number {
 +  const itemAt = 0x5359468c, setText = 0x535a1a60;
 +  const draw = arm(p, `push {r4, lr}; ldr r0, [r0, #0x1f8]; bl #${itemAt}; mov r4, r0
-+    bl #${m.read}; movs r1, r0, lsr #1; movweq r1, #${TEXT_OFF}
-+    movwne ip, #${TITLE}; addne r1, ip, r1; mov r0, r4; pop {r4, lr}; b #${setText}`);
++    bl #${m.title}; mov r1, r0; mov r0, r4; pop {r4, lr}; b #${setText}`);
 +  const one = arm(p, 'mov r0, #1; bx lr');
 +  const table = appendAdjFunction(p, fn, {
-+    name: TITLE, icon: COVER_ICON + filmEdgeCoverIndex(m.choices[0], false),
++    name: TITLE, icon: m.choices.length ? COVER_ICON + filmEdgeCoverIndex(m.choices[0], false) : GR_FORMAT_ICON,
 +    count: one, current: one, draw, set: arm(p, 'bx lr'),
 +  });
 +
@@ -5788,7 +5819,7 @@ diff --git a/core/src/fw/gr4v120/aspect/hdrgain.ts b/core/src/fw/gr4v120/aspect/
  }
  
  /** Decimal text of a number for XMP (at most 6 decimals, no trailing zeros). */
-@@ -234,23 +257,39 @@
+@@ -234,23 +257,41 @@
    };
  }
  
@@ -5817,7 +5848,9 @@ diff --git a/core/src/fw/gr4v120/aspect/hdrgain.ts b/core/src/fw/gr4v120/aspect/
 +    menu.read, hdrGainMap ? HDR_SWITCH_BYTE : 0, adr(0x550832a8), APP, SPEC_MODEL, MODEL_NUMBER,
 +    hlgStyle === undefined ? 0 : FRAME_LOOK, hlgStyle ?? 0,
 +    adr(0x538f6604), adr(0x538f6a28), adr(0x538f666c)];
-+  return { beforeEncoder, body, afterEncoder: [...filmCaptureBudgetMethods(patch), menu.counters] };
++  // 1.21's EXIF tables for aperture (tenths), shutter (fractions) and ISO.
++  return { beforeEncoder, body, afterEncoder: [...filmCaptureBudgetMethods(patch), menu.counters,
++    0x5401e280, 0x5401e484, 0x5401e574] };
  }
  
  /** Marks the context ('HDR1') so that a built file can be told apart. */
@@ -5837,7 +5870,7 @@ diff --git a/core/src/fw/gr4v120/aspect/hdrgain.ts b/core/src/fw/gr4v120/aspect/
    expectWord(patch, SLOT_INFO, GET_BLOCK_INFO);
    expectWord(patch, SLOT_COUNT, GET_BLOCK_COUNT);
    expectWord(patch, GET_BLOCK_COUNT, 0xe3a00002); // mov r0, #2
-@@ -271,7 +310,8 @@
+@@ -271,7 +312,8 @@
  
    const t = hdrTables();
    const at = (b: Uint8Array): number => patch.append(b, 4);
@@ -5847,7 +5880,7 @@ diff --git a/core/src/fw/gr4v120/aspect/hdrgain.ts b/core/src/fw/gr4v120/aspect/
    const zig = at(Uint8Array.from(ZIGZAG));
    const recip = at(u32le(t.recip));
    const half = at(u16le(t.half));
-@@ -281,16 +321,18 @@
+@@ -281,16 +323,18 @@
    const pre = at(t.xmpPre);
    const post = at(t.xmpPost);
    const iso = at(t.iso);
@@ -5871,7 +5904,7 @@ diff --git a/core/src/fw/gr4v120/aspect/hdrgain.ts b/core/src/fw/gr4v120/aspect/
    // Test builds count in HDR_COUNTERS: Execute entries and returns, block counts and infos.
    const cnt = (reg: string, offset: number, add: number): string => diag
      ? `movw r4, #${lo(HDR_COUNTERS)}; movt r4, #${hi(HDR_COUNTERS)}
-@@ -324,7 +366,8 @@
+@@ -324,7 +368,8 @@
         ${hitAsm}
         hlg_miss:`
      : '';
@@ -5881,7 +5914,7 @@ diff --git a/core/src/fw/gr4v120/aspect/hdrgain.ts b/core/src/fw/gr4v120/aspect/
      `push {r0, r1, r4, lr}
       ${cnt('ip', 0, 1)}
       bl #${tramp}
-@@ -337,8 +380,9 @@
+@@ -337,8 +382,9 @@
       ldr r2, [r2, #8]
       movw r0, #${lo(ctx)}; movt r0, #${hi(ctx)}
       mov r1, #${OP_POST}
@@ -5892,7 +5925,7 @@ diff --git a/core/src/fw/gr4v120/aspect/hdrgain.ts b/core/src/fw/gr4v120/aspect/
    const countStub = patch.append((a) => assembleWords(
      `push {r4, lr}
       ${cnt('r1', 4, 1)}
-@@ -363,10 +407,19 @@
+@@ -363,10 +409,19 @@
       b #${GET_BLOCK_INFO}
       ours: add sp, sp, #8
       pop {r4, pc}`, a), 16);
@@ -8431,7 +8464,7 @@ diff --git a/core/src/fw/gr4v120/aspect/package.ts b/core/src/fw/gr4v120/aspect/
 +            if (f5 & FEATURE5_FILM_EDGE_135) {
 +              if (release !== '1.21' || p >= rec.length) return null;
 +              const count = rec[p++];
-+              if (!count || count > FILMEDGE_CATALOG.length || p + count > rec.length) return null;
++              if (count > FILMEDGE_CATALOG.length || p + count > rec.length) return null;
 +              const choices = rec.subarray(p, p + count);
 +              if (choices.some((c) => !c || c > FILMEDGE_CATALOG.length) || new Set(choices).size !== count) return null;
 +              p += count;

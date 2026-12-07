@@ -10,36 +10,68 @@ static int valid_frame(const GrFrame422 *frame) {
     return last <= frame->y_bytes && last <= frame->cbcr_bytes;
 }
 
-static void rgb_ycc(const uint8_t *p, int *y, int *cb, int *cr) {
-    int r = p[0], g = p[1], b = p[2];
-    *y = (19595 * r + 38470 * g + 7471 * b + 32768) >> 16;
-    *cb = (-11059 * r - 21709 * g + 32768 * b + 8421375) >> 16;
-    *cr = (32768 * r - 27439 * g - 5329 * b + 8421375) >> 16;
+GrColor422 gr422_color(unsigned red, unsigned green, unsigned blue) {
+    int r = red, g = green, b = blue;
+    return (GrColor422){
+        (19595 * r + 38470 * g + 7471 * b + 32768) >> 16,
+        (-11059 * r - 21709 * g + 32768 * b + 8421375) >> 16,
+        (32768 * r - 27439 * g - 5329 * b + 8421375) >> 16,
+    };
+}
+
+static void solid(uint8_t *y, uint8_t *c, unsigned n, GrColor422 color) {
+    memset(y, color.y, n);
+    if (color.cb == color.cr) {
+        memset(c, color.cb, n);
+    } else {
+        for (unsigned x = 0; x < n; x += 2) {
+            c[x] = color.cb;
+            c[x + 1] = color.cr;
+        }
+    }
+}
+
+int gr422_matte(const GrFrame422 *src, GrFrame422 *dst, FilmRect photo, GrColor422 color) {
+    if (!valid_frame(src) || !valid_frame(dst) || photo.x < 0 || photo.y < 0 || (photo.x & 1) ||
+        photo.width != (int)src->width || photo.height != (int)src->height ||
+        (unsigned)photo.x + src->width > dst->width || (unsigned)photo.y + src->height > dst->height)
+        return 0;
+    unsigned left = photo.x, top = photo.y, right = left + src->width;
+    for (unsigned row = 0; row < dst->height; ++row) {
+        uint8_t *y = dst->y + (size_t)row * dst->stride, *c = dst->cbcr + (size_t)row * dst->stride;
+        if (row < top || row >= top + src->height) {
+            solid(y, c, dst->width, color);
+        } else {
+            size_t off = (size_t)(row - top) * src->stride;
+            solid(y, c, left, color);
+            memcpy(y + left, src->y + off, src->width);
+            memcpy(c + left, src->cbcr + off, src->width);
+            solid(y + right, c + right, dst->width - right, color);
+        }
+    }
+    return 1;
 }
 
 static void film_pixels(const uint8_t *rgb, uint8_t *y, uint8_t *cbcr, unsigned width) {
     for (unsigned x = 0; x < width; x += 2, rgb += 6) {
-        int y0, cb0, cr0, y1, cb1, cr1;
-        rgb_ycc(rgb, &y0, &cb0, &cr0);
-        rgb_ycc(rgb + 3, &y1, &cb1, &cr1);
+        GrColor422 a = gr422_color(rgb[0], rgb[1], rgb[2]);
+        GrColor422 b = gr422_color(rgb[3], rgb[4], rgb[5]);
         int bias = (x >> 1) & 1;
-        y[x] = (uint8_t)y0;
-        y[x + 1] = (uint8_t)y1;
-        cbcr[x] = (uint8_t)((cb0 + cb1 + bias) >> 1);
-        cbcr[x + 1] = (uint8_t)((cr0 + cr1 + bias) >> 1);
+        y[x] = a.y;
+        y[x + 1] = b.y;
+        cbcr[x] = (uint8_t)((a.cb + b.cb + bias) >> 1);
+        cbcr[x + 1] = (uint8_t)((a.cr + b.cr + bias) >> 1);
     }
 }
 
 static void side_pixels(uint8_t *y, uint8_t *cbcr, unsigned from, unsigned to, unsigned row) {
-    const uint8_t base[] = {FILM_BASE_R, FILM_BASE_G, FILM_BASE_B};
-    int luma, cb, cr;
-    rgb_ycc(base, &luma, &cb, &cr);
+    GrColor422 color = gr422_color(FILM_BASE_R, FILM_BASE_G, FILM_BASE_B);
     /* The grain adds equally to R, G and B, so the base chroma is constant. */
     for (unsigned x = from; x < to; x += 2) {
-        y[x] = (uint8_t)(luma + film_base_grain(x, row));
-        y[x + 1] = (uint8_t)(luma + film_base_grain(x + 1, row));
-        cbcr[x] = (uint8_t)cb;
-        cbcr[x + 1] = (uint8_t)cr;
+        y[x] = (uint8_t)(color.y + film_base_grain(x, row));
+        y[x + 1] = (uint8_t)(color.y + film_base_grain(x + 1, row));
+        cbcr[x] = color.cb;
+        cbcr[x + 1] = color.cr;
     }
 }
 

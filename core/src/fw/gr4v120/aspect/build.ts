@@ -1242,8 +1242,8 @@ function installExtensionsInner(rtos: Uint8Array, iconbin: Uint8Array, ratios: r
     installRaw(patch, ratios);
     installState(patch, ratios, menu.activeBitmap);
     installImageIdentity(patch, ratios);
-    if (revision >= 2) installPlaybackDecode(patch);
   }
+  if ((ratios.length && revision >= 2) || features.filmEdge135) installPlaybackDecode(patch);
   // 0.8.11: exposure preview as a setting, soft focus's line in the still menu (test 080; the still
   // menu then has more than 38 lines: `menuwide.ts`).
   if (features.softFocusMenu && !features.adjSoftFocus) fail('internal', 'soft focus menu line without soft focus');

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import { FILMEDGE_CATALOG } from '../../gr4v121/aspect/filmedge-catalog';
-import { filmEdgeLists } from '../../gr4v121/aspect/filmedge-selection';
+import { FILMEDGE_FORMAT_NAMES, GR_BORDER_STYLES, filmEdgeLists } from '../../gr4v121/aspect/filmedge-selection';
 import {
   FILM_COVER_SIZE, FILM_FORMAT_ICON_WIDTH, FILM_ROW_ICON_SIZE, filmEdgeCoverIndex, filmEdgeCoverRgba, filmEdgeFormatRgba,
 } from '../../gr4v121/aspect/filmedge-covers';
 import { FILM_MENU_CODE, FILM_MENU_EXPORTS } from '../../gr4v121/aspect/filmedge-menu-code';
 import { FILM_PREVIEW_WIDTH, FILM_PREVIEW_HEIGHT, filmEdgePreviewIndex, filmEdgePreviewRgba } from '../../gr4v121/aspect/filmedge-previews';
+import { grBorderPreview, grBorderRgba } from '../../gr4v121/aspect/gr-border-images';
+import { GR_BORDER_FORMAT_ICON, GR_BORDER_ICONS } from '../../gr4v121/aspect/gr-border-previews';
 import { FirmwareError } from '../../types';
 import { appendAdjFunction } from './adjslots';
 import { SHUTDOWN_PICTURE_ID } from './shutdown';
@@ -23,106 +25,135 @@ const OFF_ID = FILMEDGE_MENU_ID + 1;
 const FIRST_STOCK_MENU = FILMEDGE_MENU_ID + 16;
 const TITLE = 1100;
 const FORMAT_TITLE = TITLE + FILMEDGE_CATALOG.length + 1;
-const FORMAT_NAMES = ['135', '120'] as const;
+const GR_FORMAT = 2;
+const GR_SELECTION = 0x100;
 // Above the Modern skin's 66 contiguous slots and below the end of the native icon catalog.
 const FORMAT_ICON = 1216;
 const COVER_ICON = FORMAT_ICON + 2;
+const GR_FORMAT_ICON = 1260;
+const GR_STYLE_ICON = GR_FORMAT_ICON + 1;
 const NAMES = [
   'Okraj filmu', 'Filmkant', 'Film Border', 'Filmin reunus', 'Bordure de film', 'Filmrand', 'Περιθώριο φιλμ',
   'Filmszegély', 'Bordo pellicola', 'フィルム枠', '필름 테두리', 'Filmrand', 'Ramka filmu', 'Borda do filme',
   'Рамка плёнки', '边框', 'Borde de película', 'Filmkant', 'ขอบฟิล์ม', '邊框', 'Film kenarı',
 ];
+const grName = ([english, simplified, traditional]: typeof GR_BORDER_STYLES[number]) =>
+  NAMES.map((_, i) => i === 15 ? simplified : i === 19 ? traditional : english);
+const formatIconId = (f: number) => f === GR_FORMAT ? GR_FORMAT_ICON : FORMAT_ICON + f;
 
 const load = (reg: string, value: number): string => `movw ${reg}, #${value & 65535}; movt ${reg}, #${value >>> 16}`;
 const arm = (p: Patch, source: string): number => p.append((at) => assembleWords(source, at), 16);
 
 export function filmEdgeMenu(patch: Patch, choices: number[]) {
-  const { formats, stocks } = filmEdgeLists(choices);
+  const { formats: filmFormats, stocks } = filmEdgeLists(choices);
+  const formats = [...filmFormats, GR_FORMAT];
+  const rows = [...stocks, GR_BORDER_STYLES.map((_, i) => i + 1)];
   const membership = new Uint8Array(128);
-  const coverIds = new Array<number>((FILMEDGE_CATALOG.length + 1) * 2).fill(ICON_OFF);
-  for (const f of formats) for (const id of stocks[f]) {
+  const coverIds = new Array<number>(GR_SELECTION + GR_BORDER_STYLES.length + 1).fill(ICON_OFF);
+  for (const f of filmFormats) for (const id of stocks[f]) {
     membership[id] |= 1 << f;
     coverIds[2 * id + f] = COVER_ICON + filmEdgeCoverIndex(id, f === 1);
   }
+  GR_BORDER_STYLES.forEach((_, i) => { coverIds[GR_SELECTION + i + 1] = GR_STYLE_ICON + i; });
   const covers = patch.append(u16le(coverIds), 4);
-  const banks = stocks.map((rows) => patch.append(Uint8Array.from(rows), 4));
+  const banks = rows.map((list) => patch.append(Uint8Array.from(list), 4));
   const supported = patch.append(membership, 4);
   // The final installer fills the state pointer's RAM address after the other features reserve their storage.
-  const context = patch.append(u32le([0, ...banks, ...stocks.map((rows) => rows.length), supported, 0, 0, TITLE, FORMAT_TITLE]), 4);
+  const context = patch.append(u32le([0, ...banks, ...rows.map((list) => list.length), supported,
+    0, 0, 0, TITLE, FORMAT_TITLE, FORMAT_TITLE + GR_FORMAT, TEXT_OFF]), 4);
   const code = patch.append(Uint8Array.from(atob(FILM_MENU_CODE), (s) => s.charCodeAt(0)), 16);
   const callback = (name: keyof typeof FILM_MENU_EXPORTS) =>
     arm(patch, `${load('r0', context)}; b #${code + FILM_MENU_EXPORTS[name]}`);
   const read = callback('fm_read'), counters = callback('fm_counters');
-  const format = callback('fm_format');
+  const format = callback('fm_format'), title = callback('fm_title');
   const disable = callback('fm_disable'), save = callback('fm_save');
-  const formatIcon = arm(patch, `push {r4, lr}; bl #${format}; movw r1, #${FORMAT_ICON}; add r0, r1, r0; pop {r4, pc}`);
+  const formatIcon = arm(patch, `push {r4, lr}; bl #${format}; movw r1, #${FORMAT_ICON}
+    cmp r0, #${GR_FORMAT}; addlo r0, r1, r0; movwge r0, #${GR_FORMAT_ICON}; pop {r4, pc}`);
   const stockIcon = arm(patch, `push {r4, lr}; bl #${read}; ${load('r1', covers)}
     add r1, r1, r0, lsl #1; ldrh r0, [r1]; pop {r4, pc}`);
   const draw = arm(patch, `push {r4, r5, r6, lr}; mov r4, r1; bl #${formatIcon}; mov r5, r0
     bl #${stockIcon}; mov r2, r0; mov r1, r5; mov r0, r4; bl #${TOP_SET_TWO_ICONS}
     mov r0, r4; movw r1, #${TITLE}; pop {r4, r5, r6, lr}; b #${TOP_SET_TITLE}`);
   const line: StillLine = { id: FILMEDGE_MENU_ID, after: null, draw, hdfOnly: true };
-  return { choices, formats, stocks, context, code, read, counters, disable, save, line };
+  return { choices, formats, rows, context, code, read, counters, disable, save, title, line };
 }
 
 type FilmMenu = ReturnType<typeof filmEdgeMenu>;
 
-function stockPreviewIcon(id: number, coverIndex: number, swatchIndex: number) {
-  const swatchX = FILM_COVER_SIZE + 16;
-  const swatchY = (FILM_COVER_SIZE - FILM_PREVIEW_HEIGHT) / 2;
-  const w = swatchX + FILM_PREVIEW_WIDTH, h = FILM_COVER_SIZE;
+type PreviewImage = { width: number; height: number; rgba: Uint8Array };
+
+function menuPreviewIcon(id: number, logo: PreviewImage, preview: PreviewImage) {
+  const previewX = logo.width + 16;
+  const w = previewX + preview.width, h = Math.max(logo.height, preview.height);
   const px = new Uint8Array(w * h * 4);
-  const cover = filmEdgeCoverRgba(coverIndex), swatch = filmEdgePreviewRgba(swatchIndex);
-  for (let y = 0; y < FILM_COVER_SIZE; y++) {
-    px.set(cover.subarray(y * FILM_COVER_SIZE * 4, (y + 1) * FILM_COVER_SIZE * 4), y * w * 4);
-  }
-  for (let y = 0; y < FILM_PREVIEW_HEIGHT; y++) {
-    px.set(swatch.subarray(y * FILM_PREVIEW_WIDTH * 4, (y + 1) * FILM_PREVIEW_WIDTH * 4), ((swatchY + y) * w + swatchX) * 4);
+  for (const [x, image] of [[0, logo], [previewX, preview]] as const) {
+    const top = Math.floor((h - image.height) / 2);
+    const stride = image.width * 4;
+    for (let y = 0; y < image.height; y++) {
+      px.set(image.rgba.subarray(y * stride, (y + 1) * stride), ((top + y) * w + x) * 4);
+    }
   }
   return { id, w, h, px };
 }
 
-function addFilmPreviews(p: Patch, iconbin: Uint8Array, m: FilmMenu): Uint8Array {
-  const images = new Map<string, ReturnType<typeof stockPreviewIcon>>();
+function addBorderPreviews(p: Patch, iconbin: Uint8Array, m: FilmMenu): Uint8Array {
+  const images = new Map<string, ReturnType<typeof menuPreviewIcon>>();
   const covers = new Set<number>();
   // Ratio, flash and shutdown icons may already occupy slots below the battery icons.
   let next = 800;
-  m.stocks.forEach((choices, format) => {
+  const allocate = () => {
+    while (next < BATTERY_ICON_ID && p.word(ICON_CATALOG + next * 4) !== 0) next++;
+    if (next >= BATTERY_ICON_ID) throw new FirmwareError('no-space', 'No icon slot for the border preview');
+    return next++;
+  };
+  const grLogos = GR_BORDER_ICONS.map((item) =>
+    ({ width: FILM_ROW_ICON_SIZE, height: FILM_ROW_ICON_SIZE, rgba: grBorderRgba(item) }));
+  const grPreviews: ReturnType<typeof menuPreviewIcon>[] = [];
+  m.rows.forEach((choices, format) => {
     if (!choices.length) return;
     const ids = choices.map(choice => {
+      if (format === GR_FORMAT) {
+        const id = allocate();
+        grPreviews.push(menuPreviewIcon(id, grLogos[choice - 1], grBorderPreview(choice - 1)));
+        return id;
+      }
       const cover = filmEdgeCoverIndex(choice, format === 1), swatch = filmEdgePreviewIndex(choice, format === 1);
       covers.add(cover);
       const key = `${cover}/${swatch}`;
       let image = images.get(key);
       if (!image) {
-        while (next < BATTERY_ICON_ID && p.word(ICON_CATALOG + next * 4) !== 0) next++;
-        if (next >= BATTERY_ICON_ID) throw new FirmwareError('no-space', 'No icon slot for the film border preview');
-        image = stockPreviewIcon(next++, cover, swatch);
+        image = menuPreviewIcon(allocate(), { width: FILM_COVER_SIZE, height: FILM_COVER_SIZE, rgba: filmEdgeCoverRgba(cover) },
+          { width: FILM_PREVIEW_WIDTH, height: FILM_PREVIEW_HEIGHT, rgba: filmEdgePreviewRgba(swatch) });
         images.set(key, image);
       }
       return image.id;
     });
-    p.setWord(m.context + 24 + 4 * format, p.append(u16le(ids), 4), 'film stock preview icons in row order');
+    p.setWord(m.context + 32 + 4 * format, p.append(u16le(ids), 4), 'border preview icons in row order');
   });
   const rowIcons = m.formats.map(format => ({
-    id: FORMAT_ICON + format, w: FILM_FORMAT_ICON_WIDTH, h: FILM_ROW_ICON_SIZE, px: filmEdgeFormatRgba(format === 1),
+    id: formatIconId(format), w: FILM_FORMAT_ICON_WIDTH, h: FILM_ROW_ICON_SIZE,
+    px: format === GR_FORMAT ? grBorderRgba(GR_BORDER_FORMAT_ICON) : filmEdgeFormatRgba(format === 1),
   }));
   for (const cover of covers) {
     const id = COVER_ICON + cover;
-    if (ICON_CATALOG + id * 4 >= TEXT_CATALOG) throw new FirmwareError('no-space', 'No icon slot for the film stock cover');
+    if (id >= GR_FORMAT_ICON) throw new FirmwareError('no-space', 'No icon slot for the film stock cover');
     rowIcons.push({ id, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: filmEdgeCoverRgba(cover, true) });
   }
-  return addMenuIcons(p, iconbin, [...images.values(), ...rowIcons]);
+  const grIcons = grLogos.map(({ width: w, height: h, rgba: px }, i) => ({ id: GR_STYLE_ICON + i, w, h, px }));
+  if (ICON_CATALOG + (GR_STYLE_ICON + grIcons.length) * 4 > TEXT_CATALOG)
+    throw new FirmwareError('no-space', 'No icon slot for the GR border');
+  return addMenuIcons(p, iconbin, [...images.values(), ...grPreviews, ...rowIcons, ...grIcons]);
 }
 
-function installStockPreview(p: Patch, m: FilmMenu): void {
+function installBorderPreview(p: Patch, m: FilmMenu): void {
   const endScreen = 0x020000c4, initRows = 0x53225c9c, listInit = 0x5359453c;
   const rowsAt = 0x53225c5c, existingRows = p.word(rowsAt) & 0xff;
   expectWord(p, rowsAt, 0xe3a02000 | existingRows);
   expectWord(p, initRows, branchWord(initRows, listInit, 14, true));
-  if (m.choices.length > existingRows) {
-    const types = p.append(new Uint8Array(m.choices.length).fill(0x15), 4);
-    const init = arm(p, `${load('r1', types)}; mov r2, #${m.choices.length}; b #${listInit}`);
+  const capacity = Math.max(...m.rows.map(list => list.length));
+  if (capacity > existingRows) {
+    const types = p.append(new Uint8Array(capacity).fill(0x15), 4);
+    const init = arm(p, `${load('r1', types)}; mov r2, #${capacity}; b #${listInit}`);
     p.setWord(initRows, branchWord(initRows, init, 14, true), 'End Screen list: capacity for selected films');
   }
 
@@ -156,9 +187,11 @@ function installStockPreview(p: Patch, m: FilmMenu): void {
   const before = p.word(keys[0]);
   if (before >>> 24 !== 0xeb) throw new FirmwareError('unexpected-layout', 'End Screen key map');
   const currentId = branchTarget(keys[0], before);
+  const pickerRange = (reg: string, miss: string) => `cmp ${reg}, #${FILMEDGE_FORMAT_NAMES.length}; bhs ${miss}
+    ${FILMEDGE_FORMAT_NAMES.map((_, f) => m.rows[f].length ? '' : `cmp ${reg}, #${f}; beq ${miss}`).join('\n')}`;
   const keyMap = arm(p, `push {r4, lr}; bl #${currentId}; ${load('r4', FIRST_STOCK_MENU)}
-    sub r4, r0, r4; cmp r4, #${m.formats.length}
-    movwlo r0, #${endScreen & 65535}; movtlo r0, #${endScreen >>> 16}; pop {r4, pc}`);
+    sub r4, r0, r4; ${pickerRange('r4', 'done')}
+    ${load('r0', endScreen)}; done: pop {r4, pc}`);
   for (const site of keys) {
     expectWord(p, site, branchWord(site, currentId, 14, true));
     p.setWord(site, branchWord(site, keyMap, 14, true), 'film stock list: End Screen keys');
@@ -166,7 +199,7 @@ function installStockPreview(p: Patch, m: FilmMenu): void {
 
   hookControllerFactory(p, `${load('ip', FILMEDGE_MENU_ID)}; cmp r1, ip
     movweq r1, #${SUBMENU_CONTROLLER_ID & 65535}; movteq r1, #${SUBMENU_CONTROLLER_ID >>> 16}; beq prior
-    ${load('ip', FIRST_STOCK_MENU)}; sub ip, r1, ip; cmp ip, #${m.formats.length}; bhs other
+    ${load('ip', FIRST_STOCK_MENU)}; sub ip, r1, ip; ${pickerRange('ip', 'other')}
     add ip, ip, #1; ${load('r1', endScreen)}; b mode
     other: ${load('ip', endScreen)}; cmp r1, ip; beq original
     ${load('ip', SHUTDOWN_PICTURE_ID)}; cmp r1, ip; bne prior
@@ -177,18 +210,19 @@ function installStockPreview(p: Patch, m: FilmMenu): void {
 export function installFilmEdgeMenu(p: Patch, m: FilmMenu, iconbin: Uint8Array): Uint8Array {
   const labels = [
     { id: TITLE, names: NAMES },
-    ...m.formats.map((f) => ({ id: FORMAT_TITLE + f, names: FORMAT_NAMES[f] })),
+    ...m.formats.map((f) => ({ id: FORMAT_TITLE + f, names: FILMEDGE_FORMAT_NAMES[f] })),
     ...m.choices.map((id) => ({ id: TITLE + id, names: FILMEDGE_CATALOG[id - 1].name })),
+    ...GR_BORDER_STYLES.map((preset, i) => ({ id: FORMAT_TITLE + GR_FORMAT + i + 1, names: grName(preset) })),
   ];
   widenTextRows(p, Math.max(...labels.map((x) => x.id)));
   installTexts(p, labels);
-  const icons = addFilmPreviews(p, iconbin, m);
-  installStockPreview(p, m);
+  const icons = addBorderPreviews(p, iconbin, m);
+  installBorderPreview(p, m);
 
   const rootRows = [
     [TEXT_OFF, OFF_ID, 0],
     ...m.formats.map((f) => [FORMAT_TITLE + f, FIRST_STOCK_MENU + f,
-      arm(p, `mov r0, r1; movw r1, #${FORMAT_ICON + f}; b #${SUB_SET_ICON}`)]),
+      arm(p, `mov r0, r1; movw r1, #${formatIconId(f)}; b #${SUB_SET_ICON}`)]),
   ];
   const sub = submenuTemplate(p), root = new DataView(sub.buffer);
   root.setUint16(2, TITLE, true);
@@ -238,11 +272,10 @@ function installFilmCounterStore(p: Patch, m: FilmMenu): void {
 export function installFilmEdgeAdj(p: Patch, m: FilmMenu, fn: number): number {
   const itemAt = 0x5359468c, setText = 0x535a1a60;
   const draw = arm(p, `push {r4, lr}; ldr r0, [r0, #0x1f8]; bl #${itemAt}; mov r4, r0
-    bl #${m.read}; movs r1, r0, lsr #1; movweq r1, #${TEXT_OFF}
-    movwne ip, #${TITLE}; addne r1, ip, r1; mov r0, r4; pop {r4, lr}; b #${setText}`);
+    bl #${m.title}; mov r1, r0; mov r0, r4; pop {r4, lr}; b #${setText}`);
   const one = arm(p, 'mov r0, #1; bx lr');
   const table = appendAdjFunction(p, fn, {
-    name: TITLE, icon: COVER_ICON + filmEdgeCoverIndex(m.choices[0], false),
+    name: TITLE, icon: m.choices.length ? COVER_ICON + filmEdgeCoverIndex(m.choices[0], false) : GR_FORMAT_ICON,
     count: one, current: one, draw, set: arm(p, 'bx lr'),
   });
 

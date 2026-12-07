@@ -100,6 +100,8 @@ def linked_image(cc, objects, directory, origin):
 
 
 def build_asset(output, ft, zig, out):
+    from gr_border_assets import write_art
+
     if subprocess.check_output([zig, "version"], text=True).strip() != "0.15.2":
         raise ValueError("The release image uses Zig 0.15.2")
     cc = arm_compiler(zig)
@@ -110,8 +112,10 @@ def build_asset(output, ft, zig, out):
     ]
     directory = output / "asset"
     directory.mkdir(exist_ok=True)
+    write_art(output)
+    flags.extend(["-I", output])
     capture = ("capture_encoder.c", "capture_owner.c", "capture_input.c", "capture_stock.c",
-               "review_screen.c", "review_first.c")
+               "review_screen.c", "review_first.c", "pending_review.c", "pending_playback.c", "gr_border.c")
     objects = []
     for src in [*(HERE / name for name in capture), *render_sources(ft)]:
         obj = directory / (src.stem + ".o")
@@ -139,13 +143,21 @@ if __name__ == "__main__":
     cli.add_argument("--archives", type=Path, help="cache for the verified FreeType source archive")
     cli.add_argument("--ts", type=Path, default=OUT, help="destination TypeScript module")
     cli.add_argument("--check-pages", nargs="+", type=Path, help="also run the host frame check on these GFE1 pages")
+    cli.add_argument("--gr-previews", action="store_true", help="regenerate the eight GR menu previews with the host renderer")
     args = cli.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     ft = freetype_sources(output, args.archives or output / "archives")
     build_asset(output, ft, args.zig, args.ts)
+    gc = "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"
+    if args.gr_previews:
+        from gr_border_assets import build_previews
+
+        sample = output / "render_gr_sample"
+        run("cc", *render_flags(ft), "-I", output, "-O2", gc,
+            HERE / "render_gr_sample.c", HERE / "gr_border.c", HERE / "frame422.c", "-o", sample)
+        build_previews(sample)
     if args.check_pages:
         check = output / "check_frame_pages"
-        gc = "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"
         run("cc", *render_flags(ft), "-O2", gc, HERE / "check_frame_pages.c", *render_sources(ft), "-lm", "-o", check)
         run(check, *args.check_pages)

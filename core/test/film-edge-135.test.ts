@@ -64,6 +64,10 @@ it('offers only 135 when the selected stocks have no 120 edge', () => {
   expect(filmEdgeLists(choices)).toEqual({ formats: [0], stocks: [choices, []] });
 });
 
+it('omits the film formats when only GR borders are installed', () => {
+  expect(filmEdgeLists(filmEdgeChoices([]))).toEqual({ formats: [], stocks: [[], []] });
+});
+
 it('provides a menu sample for each stock and gauge listed by the camera', () => {
   for (const [i, stock] of FILMEDGE_CATALOG.entries()) {
     expect(filmEdgePreviewIndex(i + 1, false)).toBeGreaterThanOrEqual(0);
@@ -95,8 +99,8 @@ it('shows the cover for the selected gauge in the camera picker', () => {
   expect(filmEdgeCoverRgba(filmEdgeCoverIndex(portra, true), true)).toHaveLength(FILM_ROW_ICON_SIZE ** 2 * 4);
 });
 
-it.each([[], ['unknown'], ['kodak_portra_endura'], [three[0], three[0]], new Array(122).fill(three[0])])(
-  'rejects an empty, unknown, non-film, repeated or oversized selection', (...ids: string[]) => {
+it.each([['unknown'], ['kodak_portra_endura'], [three[0], three[0]], new Array(122).fill(three[0])])(
+  'rejects an unknown, non-film, repeated or oversized selection', (...ids: string[]) => {
     expect(() => filmEdgeChoices(ids)).toThrow(expect.objectContaining({ code: 'bad-edit' }));
   },
 );
@@ -108,9 +112,17 @@ describe.skipIf(!existsSync(stockPath))('GR IV HDF 1.21 film borders', () => {
   it('advertises the option and requires a boolean and a valid selection', async () => {
     expect(engine.info.features.filmEdge135).toBe(true);
     for (const opts of [{ filmEdge135: 'yes' }, { filmEdge135: true, filmEdge135Stocks: 'stock' },
-      { filmEdge135: true, filmEdge135Stocks: [] }, { filmEdge135: true, filmEdge135Stocks: [all[0], all[0]] }]) {
+      { filmEdge135: true, filmEdge135Stocks: [all[0], all[0]] }]) {
       await expect(engine.buildFirmware([], [], [], opts as BuildOptions)).rejects.toMatchObject({ code: 'bad-edit' });
     }
+  });
+
+  it('builds and reads back GR borders without a film stock', async () => {
+    const options = { filmEdge135: true, filmEdge135Stocks: [] };
+    const result = await engine.buildFirmware([], [], [], options);
+    expect(Object.values(result.checks).every(Boolean)).toBe(true);
+    expect(result.features).toMatchObject(options);
+    expect(await engine.inspect(result.file)).toMatchObject({ ...options, kind: 'modified', verified: true });
   });
 
   it.each([

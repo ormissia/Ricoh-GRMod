@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import { assembleWords, branchWord } from '../../gr4v120/aspect/arm';
 import { expectWord, type Patch } from '../../gr4v120/aspect/build';
+import { installPendingFilmPlayback } from './filmedge-playback';
 
 const budget = 0x5373737c;
 const maximum = 0x538ada98;
@@ -151,4 +152,5 @@ export function installFilmCaptureOwner(patch: Patch, ctx: number, module: numbe
     call(site, original, singleCall, '135 use the same open photo for full-size single playback');
   }
   installCaptureRelease(patch, ctx, module, 24);
+  installPendingFilmPlayback(patch, ctx, module);
 }

@@ -121,35 +121,38 @@ afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals()
 const flush = () => vi.advanceTimersByTimeAsync(500);
 const cameraStocks = ['ilford_hp5_plus_400', 'fujifilm_velvia_50', 'kodak_portra_400'];
 
-describe('135 film border for the GR IV HDF', () => {
-  it('renders the switch on the HDF extras page and hides it on the Standard', async () => {
+describe('Borders for the GR IV HDF', () => {
+  it('shows the border menu and its status on the HDF extras page', async () => {
     const { ExtrasPage } = await import('../src/pages/features');
     const html = () => renderToString(createElement(ExtrasPage));
     const label = i18n.t('navFilmEdge135');
-    expect(html()).toContain(`role="switch" aria-checked="false" aria-label="${label}"`);
-    expect(html()).not.toContain(i18n.t('filmEdgeEdit'));
-    store.setFilmEdge135(true);
-    expect(html()).toContain(`role="switch" aria-checked="true" aria-label="${label}"`);
+    expect(html()).toContain(label);
     expect(html()).toContain(i18n.t('filmEdgeEdit'));
-    expect(html()).toContain(i18n.t('filmEdgeEmpty'));
-    store.setFilmEdge135Stocks(cameraStocks);
+    expect(html()).toContain(`film-border-summary">${i18n.t('filmEdgeOff')}`);
+    store.setFilmEdge135(true);
+    expect(html()).toContain('film-border-summary">GR');
+    store.setFilmEdge135(true, cameraStocks);
     expect(html()).toContain(i18n.t('filmEdgeOrder', { n: 3 }));
-    expect(html()).not.toContain(i18n.t('filmEdgeEmpty'));
     store.setModel('STANDARD');
     expect(html()).not.toContain(label);
   });
 
-  it('requires a stock, restores the ordered selection and builds it as the only change', async () => {
+  it('builds GR borders as the only change without requiring a stock', async () => {
     expect(store.filmEdge135Offered()).toBe(true);
     expect(store.filmEdge135On()).toBe(false);
     store.setFilmEdge135(true);
     expect(store.getState().filmEdge135Stocks).toEqual([]);
-    expect(store.extrasOn()).toBe(false);
-    await store.outputFirmware({ kind: 'folder' });
-    expect(store.getState().confirm).toBeFalsy();
-    expect(store.getState().toasts.at(-1)?.text).toBe(i18n.t('filmEdgeEmpty'));
-    expect(mocks.engine.build).not.toHaveBeenCalled();
-    store.setFilmEdge135Stocks([cameraStocks[0], cameraStocks[1], cameraStocks[0], 'unknown', cameraStocks[2]]);
+    expect(store.extrasOn()).toBe(true);
+    const pending = store.outputFirmware({ kind: 'folder' });
+    await flush();
+    expect(store.getState().confirm.lines).toEqual([`${i18n.t('navFilmEdge135')} · GR`]);
+    store.answerConfirm(true);
+    await pending;
+    expect(mocks.engine.build.mock.calls[0][3]).toMatchObject({ filmEdge135: true, filmEdge135Stocks: [] });
+  });
+
+  it('restores the ordered selection and builds it as the only change', async () => {
+    store.setFilmEdge135(true, [cameraStocks[0], cameraStocks[1], cameraStocks[0], 'unknown', cameraStocks[2]]);
     await flush();
     vi.resetModules();
     store = await import('../src/store');
@@ -169,8 +172,7 @@ describe('135 film border for the GR IV HDF', () => {
   });
 
   it('keeps an HDF selection out of other models and firmware versions', async () => {
-    store.setFilmEdge135(true);
-    store.setFilmEdge135Stocks(cameraStocks);
+    store.setFilmEdge135(true, cameraStocks);
     store.setFilmEdge135(false);
     expect(store.extrasOn()).toBe(false);
     store.setFilmEdge135(true);
@@ -196,8 +198,7 @@ describe('135 film border for the GR IV HDF', () => {
 
   it('includes both HDR and SDR border support when both are selected', async () => {
     store.setHdr(true);
-    store.setFilmEdge135(true);
-    store.setFilmEdge135Stocks(['kodak_portra_400']);
+    store.setFilmEdge135(true, ['kodak_portra_400']);
     const pending = store.outputFirmware({ kind: 'folder' });
     await flush();
     expect(store.getState().confirm.lines).toContain(`${i18n.t('navFilmEdge135')} · Kodak Portra 400`);
@@ -209,8 +210,7 @@ describe('135 film border for the GR IV HDF', () => {
   it('summarizes all 121 stocks by count in confirmation while passing the complete order to the worker', async () => {
     const { FILMEDGE_CATALOG } = await import('../src/film-edge');
     const all = FILMEDGE_CATALOG.map(({ id }) => id).reverse();
-    store.setFilmEdge135(true);
-    store.setFilmEdge135Stocks(all);
+    store.setFilmEdge135(true, all);
     const pending = store.outputFirmware({ kind: 'folder' });
     await flush();
     expect(store.getState().confirm.lines).toEqual([`${i18n.t('navFilmEdge135')} · ${i18n.t('filmEdgeOrder', { n: 121 })}`]);

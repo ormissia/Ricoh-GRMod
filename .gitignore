@@ -7,6 +7,8 @@ scratch
 __pycache__/
 .DS_Store
 .idea
+.claude
+.claude-flow
 research/
 # Locally downloaded LUT inputs and firmware/build outputs are not source.
 examples/gr3x/T6/*.cube

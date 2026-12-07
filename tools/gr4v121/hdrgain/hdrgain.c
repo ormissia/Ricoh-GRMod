@@ -59,6 +59,14 @@ struct picture {
   u8 tail[4];
 };
 
+#ifdef HDR_FILM_CANVAS
+/* The compositor supplies the original image rectangle and any artwork over it in stored coordinates. */
+struct frame_area {
+  u16 left, top, width, height;
+  u16 art_left, art_top, art_width, art_height;
+};
+#endif
+
 struct ctx {
   void (*flush)(u32 addr, u32 n);   /* 0x53000930: clean and invalidate data cache lines (64 bytes) */
   void *(*alloc)(u32 n);            /* 0x53909154 */
@@ -588,6 +596,9 @@ struct gain_view {
   const struct raw_scene *scene;
   u32 left, top, dx, dy, scale;
   u32 first_x, last_x, first_y, last_y;
+#ifdef HDR_FILM_CANVAS
+  u32 art_first_x, art_last_x, art_first_y, art_last_y;
+#endif
 };
 
 /* Coordinates are pixel centres relative to this shot's photographic window, in Q16. */
@@ -619,6 +630,11 @@ static u32 meter(const struct ctx *k, const struct picture *p, const struct gain
     u32 qy = grid_coord(y, v->dy, v->scene->rows);
     for (u32 i = 0; i < 32; i++) {
       u32 x = (2 * i + 1) * w / 64;
+#ifdef HDR_FILM_CANVAS
+      u32 gx = (v->left+x)/4, gy = (v->top+y)/4;
+      if (gy >= v->art_first_y && gy < v->art_last_y && gx >= v->art_first_x && gx < v->art_last_x)
+        continue;
+#endif
       u32 pos = (v->top + y) * p->stride + v->left + x;
       const u8 *chroma = p->c + (pos & ~1u);
       flush(k, p->y + pos, 1);
@@ -643,18 +659,42 @@ static u32 meter(const struct ctx *k, const struct picture *p, const struct gain
 }
 
 static struct gain_view gain_window(const struct ctx *k, const struct picture *p, u32 inner, const struct raw_scene *scene) {
+#ifdef HDR_FILM_CANVAS
+  u32 w = p->width, h = p->height;
+#else
   u32 w = inner & 65535u, h = inner >> 16;
+#endif
   struct gain_view v;
   v.scene = scene;
   v.first_x = v.first_y = v.left = v.top = v.dx = v.dy = 0;
   v.last_x = (p->width + 3u) / 4; v.last_y = (p->height + 3u) / 4;
   v.scale = 256;
+#ifdef HDR_FILM_CANVAS
+  v.art_first_x = v.art_last_x = v.art_first_y = v.art_last_y = 0;
+  const struct frame_area *area = (const struct frame_area *)(uintptr_t)inner;
+  if (area) {
+    w = area->width; h = area->height;
+    v.left = area->left; v.top = area->top;
+    /* Keep a zero gain JPEG block and bilinear support next to each added edge. */
+    if (v.left) v.first_x = (v.left + 35) / 32 * 8;
+    if (v.top) v.first_y = (v.top + 35) / 32 * 8;
+    if (v.left+w < p->width) v.last_x = (v.left+w-4) / 32 * 8;
+    if (v.top+h < p->height) v.last_y = (v.top+h-4) / 32 * 8;
+    if (area->art_width && area->art_height) {
+      v.art_first_x = area->art_left > 4 ? (area->art_left-4) / 32 * 8 : 0;
+      v.art_first_y = area->art_top > 4 ? (area->art_top-4) / 32 * 8 : 0;
+      v.art_last_x = (area->art_left+area->art_width+35u) / 32 * 8;
+      v.art_last_y = (area->art_top+area->art_height+35u) / 32 * 8;
+    }
+  }
+#else
   if (w && h && w < p->width && h < p->height) {
     v.left = (p->width - w) / 2; v.top = (p->height - h) / 2;
     /* Keep complete zero DC/AC blocks plus a gain texel of bilinear support at every film edge. */
     v.first_x = (v.left + 4 + 31) / 32 * 8; v.first_y = (v.top + 4 + 31) / 32 * 8;
     v.last_x = (v.left + w - 4) / 32 * 8; v.last_y = (v.top + h - 4) / 32 * 8;
   } else { w = p->width; h = p->height; }
+#endif
   if (scene) {
     v.dx = quotient(scene->w << 13, w);
     v.dy = quotient(scene->h << 13, h);
@@ -706,17 +746,31 @@ static void map_row(const struct ctx *k, const struct picture *p, const struct g
     row[x] = (u8)((sum + 8) >> 4);
   }
   for (x = 0; x < v->first_x; x++) row[x] = 0;
+#ifdef HDR_FILM_CANVAS
+  int artwork = gy >= v->art_first_y && gy < v->art_last_y;
+#endif
   if (samples) {
     const struct raw_scene *s = v->scene;
     u32 qy = grid_coord(gy * 4 + 2 - v->top, v->dy, s->rows);
     for (; x < v->last_x; x++) {
+#ifdef HDR_FILM_CANVAS
+      if (artwork && x >= v->art_first_x && x < v->art_last_x) {
+        samples[x] = (struct gain_sample){0, row[x]};
+        continue;
+      }
+#endif
       u32 qx = grid_coord(x * 4 + 2 - v->left, v->dx, s->cols);
       u32 raw = (linear_sample(s, qx, qy) * v->scale + 128) >> 8;
       samples[x].luma = row[x];
       samples[x].gain = k->code[512 + (raw < 255 ? raw : 255) * 256 + row[x]];
     }
   } else {
-    for (; x < v->last_x; x++) row[x] = k->code[row[x]];
+    for (; x < v->last_x; x++) {
+#ifdef HDR_FILM_CANVAS
+      if (artwork && x >= v->art_first_x && x < v->art_last_x) { row[x] = 0; continue; }
+#endif
+      row[x] = k->code[row[x]];
+    }
   }
   for (; x < gw; x++) row[x] = 0;
 }

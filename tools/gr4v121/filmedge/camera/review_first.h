@@ -5,8 +5,9 @@
 
 typedef struct {
     void *job, *photo, *requested_thumb, *screen_photo, *screen_memory;
+    void *probe_open;
     uint32_t file;
-    uint8_t medium;
+    uint8_t medium, preview_layer, main_complete;
 } Gr135FirstFrame;
 
 int gr135_review_frame(Gr135FirstFrame *, void *job, void *view, void *photo, uint32_t layer, void *target);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "capture_owner.h"
+#include "pending_playback.h"
 #include "review_first.h"
 #include "review_screen.h"
 #include <string.h>
@@ -24,12 +25,14 @@ typedef struct {
     uintptr_t (*ordinary_execute)(void *, const Gr135JpegArgs *);
     Gr135NativeBudget budget;
     uint32_t *(*counters)(void);
+    GrExposureTables exposure;
 } Gr135CaptureContext;
 
 typedef struct {
     void *volatile gain;
     Gr135Bridge bridge;
     Gr135FirstFrame first_frame;
+    Gr135PendingPlayback playback;
 } Gr135ProductionState;
 
 /* The single-playback adapters save the four argument registers, then the first stack argument. */
@@ -42,6 +45,7 @@ typedef struct {
 typedef struct {
     Gr135Bridge *bridge;
     const Gr135CaptureContext *context;
+    Gr135CaptureOwner *capture;
 } Gr135LayoutOwner;
 
 enum {
@@ -56,6 +60,18 @@ enum {
     OP_REVIEW_FRAME = 27,
     OP_REVIEW_TRANSFER = 28,
     OP_REVIEW_FILE_LAYER = 29,
+    OP_PLAY_PRESS = 30,
+    OP_PLAY_MARK = 31,
+    OP_PLAY_BIND = 32,
+    OP_PLAY_TAG_INIT = 33,
+    OP_PLAY_BEGIN_INIT = 34,
+    OP_PLAY_BEGIN_SINGLE = 35,
+    OP_PLAY_PRESENT = 36,
+    OP_PLAY_ENABLE = 37,
+    OP_PLAY_END_JOB = 38,
+    OP_PLAY_CANCEL = 39,
+    OP_PLAY_FILE = 40,
+    OP_PLAY_INDEX = 41,
 };
 
 _Static_assert(offsetof(Gr135CaptureContext, stocks) == sizeof(struct ctx), "HDR context prefix");
@@ -75,7 +91,7 @@ static Gr135ProductionState *production_state(const Gr135CaptureContext *k, int 
     return observed;
 }
 
-static unsigned selected_stock(const Gr135CaptureContext *k) {
+static unsigned selected_border(const Gr135CaptureContext *k) {
     unsigned menu = k->selection();
     if (!menu || k->current[0x46f] || k->current[0x47a] ||
         k->model_number(k->spec_model(k->app())) != 1)
@@ -103,12 +119,21 @@ static int restore_layout(void *context, void *recipe, const void *shot, const u
     return gr135_capture_restore(owner->bridge, &owner->context->budget, recipe, shot, base);
 }
 
+static void preview_ready(void *context, const GrFrame422 *screen, FilmRect active) {
+    Gr135LayoutOwner *owner = context;
+    const Gr135CaptureContext *k = owner->context;
+    gr135_review_publish(&owner->bridge->review, owner->capture->review_shot, screen, active,
+                        owner->capture->plan.orientation, k->image_pool(), k->image_alloc, k->image_free);
+}
+
 static uintptr_t capture(const Gr135CaptureContext *k, Gr135Bridge *bridge, void *encoder,
                          const Gr135JpegArgs *args) {
     Gr135CaptureOwner *owner = bridge ? gr135_capture_owner(bridge, args->config) : NULL;
     if (!owner)
         return k->ordinary_execute(encoder, args);
-    if (!owner->plan.frame) {
+    if (owner->plan.gr_style) {
+        owner->plan.exposure = gr135_capture_exposure(owner->plan.shot, &k->exposure);
+    } else if (!owner->plan.frame) {
         uint32_t *counters = k->counters();
         if (counters) {
             owner->pending_counter = counters + owner->plan.medium;
@@ -116,7 +141,7 @@ static uintptr_t capture(const Gr135CaptureContext *k, Gr135Bridge *bridge, void
             owner->plan.frame = 1 + owner->exposure % (owner->plan.medium ? 99u : 36u);
         }
     }
-    Gr135LayoutOwner layout = {bridge, k};
+    Gr135LayoutOwner layout = {bridge, k, owner};
     Gr135CaptureServices services = {
         .image_pool = k->image_pool,
         .allocate = k->image_alloc,
@@ -124,35 +149,43 @@ static uintptr_t capture(const Gr135CaptureContext *k, Gr135Bridge *bridge, void
         .sync = k->hdr.flush,
         .raster_memory = {(void *)k, raster_alloc, raster_free},
         .restore_original_layout = restore_layout,
+        .preview_ready = preview_ready,
         .execute = k->ordinary_execute,
         .restore_context = &layout,
     };
     uintptr_t result = gr135_capture_encode(&services, &owner->plan, encoder, args, &owner->encoded);
     if (__atomic_load_n(&owner->encoded.state, __ATOMIC_ACQUIRE) == GR135_FRAMED)
         owner->pending_counter = NULL;
+    else
+        gr135_review_retire(&bridge->review, owner->review_shot);
     return result;
 }
 
 __attribute__((section(".text.film_entry"))) uint32_t gr135_writer(const Gr135CaptureContext *k, uint32_t op,
                                                                    uintptr_t a, uintptr_t b, uintptr_t c) {
     if (op == OP_REVIEW_SCREEN) {
-        gr135_review_screen((void *)a);
+        Gr135ProductionState *state = production_state(k, 0);
+        gr135_review_screen((void *)a, state ? &state->first_frame : NULL);
         return 0;
     }
     if (op == OP_FAILED_CAPTURE)
         return gr135_capture_failed_batch((const void *)a);
     if (op == OP_BUDGET) {
-        unsigned menu = selected_stock(k);
+        unsigned menu = selected_border(k);
         Gr135ProductionState *state = production_state(k, menu != 0);
         if (!state)
             return k->budget.ordinary_total((void *)a);
-        return gr135_capture_budget(&state->bridge, &k->budget, (void *)a, menu, k->stocks[menu & 1]);
+        Gr135Bytes bank = menu < GR_BORDER_SELECTION ? k->stocks[menu & 1] : (Gr135Bytes){0};
+        return gr135_capture_budget(&state->bridge, &k->budget, (void *)a, menu, bank);
     }
     Gr135ProductionState *state =
         production_state(k, op == OP_REVIEW_FRAME || op == OP_POST || op == OP_RAW ||
                               (op == OP_COUNT && (k->hdr.flags & FLAG_DIAG)));
     Gr135Bridge *bridge = state ? &state->bridge : NULL;
+    Gr135PendingPlayback *play = state ? &state->playback : NULL;
+    Gr135ReviewCache *cache = state ? &state->bridge.review : NULL;
     const ReviewCall *review = (const ReviewCall *)a;
+    struct frame_area area;
     switch (op) {
     case OP_CAPTURE:
         return capture(k, bridge, (void *)a, (const Gr135JpegArgs *)b);
@@ -170,6 +203,8 @@ __attribute__((section(".text.film_entry"))) uint32_t gr135_writer(const Gr135Ca
         op = OP_RAW_RELEASE;
         break;
     case OP_REVIEW_FRAME:
+        if (play && !gr135_playback_matches(play, cache, (const void *)review->third))
+            return 1;
         return gr135_review_frame(state ? &state->first_frame : NULL, review->self, review->second,
                                   (void *)review->third, review->fourth, review->fifth);
     case OP_REVIEW_TRANSFER:
@@ -178,13 +213,50 @@ __attribute__((section(".text.film_entry"))) uint32_t gr135_writer(const Gr135Ca
     case OP_REVIEW_FILE_LAYER:
         return gr135_review_file_layer(state ? &state->first_frame : NULL, review->self, review->second,
                                        review->third, (void *)review->fourth, review->fifth);
+    case OP_PLAY_PRESS:
+        if (play) gr135_playback_button(play, cache);
+        return 0;
+    case OP_PLAY_MARK:
+        return play ? gr135_playback_marker(play, cache) : 0;
+    case OP_PLAY_BIND:
+        if (play) gr135_playback_bind(play, (uint8_t *)a);
+        return 0;
+    case OP_PLAY_TAG_INIT:
+        if (play) gr135_playback_tag_init(play, (uint32_t *)a);
+        return 0;
+    case OP_PLAY_BEGIN_INIT:
+        if (play) gr135_playback_begin_init(play, a, b);
+        return 0;
+    case OP_PLAY_BEGIN_SINGLE:
+        if (play) gr135_playback_begin_single(play, (void *)a);
+        return 0;
+    case OP_PLAY_PRESENT:
+        if (play) gr135_playback_present(play, cache);
+        return 0;
+    case OP_PLAY_ENABLE:
+        return gr135_playback_enable(play, cache);
+    case OP_PLAY_END_JOB:
+        if (play) gr135_playback_end_job(play);
+        return 0;
+    case OP_PLAY_CANCEL:
+        if (play) gr135_playback_cancel(play);
+        return 0;
+    case OP_PLAY_FILE:
+        if (play) gr135_playback_file(play, cache, gr135_capture_review_shot(bridge, (const void *)a), b, c);
+        return 0;
+    case OP_PLAY_INDEX:
+        gr135_playback_index(play, cache, review->self, (uintptr_t)review->second, review->third,
+                             (void *)review->fourth);
+        return 0;
     case OP_POST: {
         const Gr135JpegConfig *cfg = (const Gr135JpegConfig *)a;
         Gr135CaptureOwner *owner = bridge ? gr135_capture_owner(bridge, cfg) : NULL;
         b = 0;
-        if (owner && cfg->pictures[0] && cfg->pictures[0]->width == owner->plan.width &&
-            cfg->pictures[0]->height == owner->plan.height) {
-            b = owner->plan.source_width | (uint32_t)owner->plan.source_height << 16;
+        if (owner && __atomic_load_n(&owner->encoded.submitting, __ATOMIC_ACQUIRE) == cfg) {
+            FilmRect photo = owner->plan.photo, art = owner->plan.artwork;
+            area = (struct frame_area){photo.x, photo.y, photo.width, photo.height,
+                                       art.x, art.y, art.width, art.height};
+            b = (uintptr_t)&area;
         }
         break;
     }

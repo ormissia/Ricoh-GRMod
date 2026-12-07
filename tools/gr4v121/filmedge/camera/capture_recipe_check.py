@@ -47,7 +47,7 @@ def check_jpeg_sizes(cam, recipe, context, module):
     # Use the first enabled stock in the export, as confirmed in the camera menu.
     selection = cam.r32(context + 26 * 4)
     menu = loaded_address(cam, selection)
-    gauge = 0 if cam.r32(menu + 12) else 1
+    gauge = 0
     stock = cam.r8(cam.r32(menu + 4 + gauge * 4))
     cam.w32(cam.r32(menu), settings)
     cam.w16(sim.CUR + 4 + 0xd6, (gauge << 15) | (1 << 7) | (stock << (8 * gauge)))
@@ -80,6 +80,40 @@ def check_jpeg_sizes(cam, recipe, context, module):
             cam.call(module, context, 24, shot, 0)
             results[f'{mm}mm {sizes[requested]}'] = {'effective': sizes[effective], 'extra_bytes': extra}
     cam.call(0x538ad56c, scratch + 4)
+    return results
+
+
+def check_gr_geometry(cam, recipe, context, module):
+    shot = recipe.shoot
+    selection = cam.r32(context + 26*4)
+    calculator = sim.OBJ + 0x3700100
+    cam.call(0x538ad58c, calculator)
+    results = {}
+    # XS keeps the emulated native checks lightweight; verify both display directions as stored.
+    cam.w32(shot + 0x7dc, sim.f32(1))
+    cam.w8(shot + 0x7e0, 3)
+    w, h = 1920, 1280
+    matte = [(0, 0, .13658), (.02517, .02517, .22695), (.02517, .02517, .17959), (0, 0, .13658),
+             (.02517, .17959, .13246), (0, 0, 0), (.02517, .02517, .17959), (0, 0, 0)]
+    ordinary = cam.call(0x538ada98, calculator, shot)
+    for orientation in range(4):
+        cam.w8(shot + 0x6ac, orientation)
+        for style, margins in enumerate(matte, 1):
+            cam.w8(sim.CUR + 4 + 0x9af, 0xc0 + style)
+            assert cam.call(selection) == 0x100 + style
+            side, top, foot = (int(h * v/2 + .5)*2 for v in margins)
+            fw, fh = (w + top + foot, h + 2*side) if orientation & 1 else (w + 2*side, h + top + foot)
+            need = cam.call(0x5373737c, recipe.prop)
+            target = cam.call(cam.r32(context + 41*4), calculator, 0, fw, fh)
+            maximum = cam.call(cam.r32(context + 42*4), calculator, 0, fw, fh)
+            cam.call(0x53737450, recipe.prop)
+            assert cam.call(0x537334c0, recipe.prop, 4) == need + maximum - ordinary
+            cam.call(0x537370a0, recipe.prop, sim.IMG + 0xa000000)
+            assert cam.r32(recipe.prop + 0x134) == target
+            assert cam.r32(recipe.prop + 0x138) == maximum
+            cam.call(module, context, 24, shot, 0)
+            results[f"{style:02d}/{orientation}"] = [fw, fh]
+    cam.call(0x538ad56c, calculator)
     return results
 
 
@@ -148,7 +182,8 @@ def check(rtos):
             'capture_lookup': [(hex(off), hex(ptr)) for off, ptr in key_reads],
             'three_store_shooting_infos': [hex(p) for _, p in store_keys],
             'capture_matches_recipe_shot': key_reads == [(0x34, photo)],
-            'jpeg_sizes': check_jpeg_sizes(cam, recipe, context, module)}
+            'jpeg_sizes': check_jpeg_sizes(cam, recipe, context, module),
+            'gr_jpeg_sizes': check_gr_geometry(cam, recipe, context, module)}
 
 
 if __name__ == '__main__':

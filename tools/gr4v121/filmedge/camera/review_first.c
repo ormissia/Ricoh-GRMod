@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "review_first.h"
+#include "review_memory.h"
 #include "review_screen.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -15,13 +16,7 @@ typedef struct {
     uint8_t type, reserved13[0x19];
     uint8_t ready[4], main[0x4c], screen[0x4c], thumb[0x4c], rest[0x518];
 } Photo;
-typedef struct {
-    void *backing;
-    uint32_t bytes;
-    uint16_t alignment, padding;
-    uint32_t geometry[4];
-    uint8_t layer, mode, ready, spare;
-} Memory;
+typedef Gr135PlaybackMemory Memory;
 typedef struct {
     uintptr_t vtable;
     volatile uint8_t cancelled;
@@ -65,14 +60,30 @@ static int marked(Memory *m) {
     if (!b || memcmp(b, prefix, sizeof(prefix) - 1))
         return 0;
     b += sizeof(prefix) - 1;
-    return le16(b) && le16(b + 2) && le16(b + 4) > le16(b) && le16(b + 6) > le16(b + 2);
+    return le16(b) && le16(b + 2) && le16(b + 4) >= le16(b) && le16(b + 6) >= le16(b + 2);
+}
+
+static int replace_frame(void *job, void *view, Photo *photo, unsigned layer, Memory *target) {
+    Memory next;
+    make_memory(&next);
+    int fits = !build_frame(job, view, photo, layer, &next) && !((Job *)job)->cancelled &&
+               next.backing && target->backing && next.bytes == target->bytes &&
+               next.bytes && next.alignment == target->alignment && next.mode == target->mode &&
+               !memcmp(next.geometry, target->geometry, sizeof(next.geometry));
+    if (fits) {
+        void *old = target->backing;
+        target->backing = next.backing;
+        next.backing = old;
+    }
+    drop_memory(&next);
+    return fits;
 }
 
 int gr135_review_frame(Gr135FirstFrame *s, void *j, void *view, void *p0, uint32_t layer, void *dst) {
     Job *job = j;
     Photo *p = p0;
-    if (!s || job->vtable != 0x53effa58u || layer != 2 || !dst || job->cancelled || !p->valid || p->type > 5 ||
-        p->ready[1] || !p->ready[2] || !p->file || !p->directory)
+    if (!s || job->vtable != 0x53effa58u || (layer != 1 && layer != 2) || !dst || job->cancelled ||
+        !p->valid || p->type > 5 || !p->ready[layer] || !p->file || !p->directory)
         return build_frame(job, view, p, layer, dst);
     void *empty = NULL;
     if (!__atomic_compare_exchange_n(&s->job, &empty, (void *)1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
@@ -82,25 +93,15 @@ int gr135_review_frame(Gr135FirstFrame *s, void *j, void *view, void *p0, uint32
     s->file = key(p);
     s->screen_photo = NULL;
     s->screen_memory = NULL;
+    s->preview_layer = layer;
+    s->main_complete = 0;
     __atomic_store_n(&s->job, job, __ATOMIC_RELEASE);
-    int result = build_frame(job, view, p, 2, dst);
-    if (!result && !job->cancelled && same(s, p) && s->screen_memory) {
-        Memory screen_target;
-        Memory *target = dst;
-        make_memory(&screen_target);
-        if (!build_frame(job, view, s->screen_photo, 1, &screen_target) && !job->cancelled && same(s, p) &&
-            screen_target.backing && target->backing && screen_target.bytes == target->bytes &&
-            screen_target.bytes && screen_target.alignment == target->alignment &&
-            screen_target.mode == target->mode &&
-            !memcmp(screen_target.geometry, target->geometry, sizeof(target->geometry))) {
-            /* Both targets use the same 1.21 Playback pool and output viewport.
-               Only transfer the owned pixel buffers. Keep all manager objects
-               and geometry at their original addresses. */
-            void *old = target->backing;
-            target->backing = screen_target.backing;
-            screen_target.backing = old;
-        }
-        drop_memory(&screen_target);
+    int result = build_frame(job, view, p, layer, dst);
+    if (!result && !job->cancelled && same(s, p) && s->screen_photo) {
+        Photo *full = s->screen_photo;
+        int replaced = s->main_complete && full->ready[0] && replace_frame(job, view, full, 0, dst);
+        if (!replaced && !job->cancelled && layer == 2 && s->screen_memory)
+            replace_frame(job, view, full, 1, dst);
     }
     if (s->screen_memory) {
         drop_memory(s->screen_memory);
@@ -132,7 +133,7 @@ int gr135_review_transfer(Gr135FirstFrame *s, void *j, void *p0, void *mem) {
         memcpy(image_bytes(m), image_bytes(src), src->bytes);
         return 0;
     }
-    if (m->layer != 2 || p0 != s->photo || !same(s, p0))
+    if (m->layer != s->preview_layer || p0 != s->photo || !same(s, p0))
         return read_job(j, p0, m);
     __atomic_store_n(&s->requested_thumb, m, __ATOMIC_RELEASE);
     int result = read_job(j, p0, m);
@@ -142,12 +143,12 @@ int gr135_review_transfer(Gr135FirstFrame *s, void *j, void *p0, void *mem) {
 
 int gr135_review_file_layer(Gr135FirstFrame *s, void *still, void *open, uint32_t layer, void *p0, void *mem) {
     const int ok = read_open(still, open, layer, p0, mem);
-    if (!ok || !s || layer != 2 || __atomic_load_n(&s->requested_thumb, __ATOMIC_ACQUIRE) != mem)
+    if (!ok || !s || layer != s->preview_layer || __atomic_load_n(&s->requested_thumb, __ATOMIC_ACQUIRE) != mem)
         return ok;
     Photo *photo = p0;
     Job *job = __atomic_load_n(&s->job, __ATOMIC_ACQUIRE);
     if (!job || job == (void *)1 || job->cancelled || p0 != s->photo || !same(s, photo) ||
-        ((uint8_t *)still)[0x28] || !marked(mem))
+        ((uint8_t *)still)[0x28] || (layer == 2 && !marked(mem)))
         return ok;
     /* With the normal per-read handle, MediaManager closes this open file as
        soon as this function returns. Never do an album "current file" lookup. */
@@ -169,8 +170,12 @@ int gr135_review_file_layer(Gr135FirstFrame *s, void *still, void *open, uint32_
     uint8_t *flags = (uint8_t *)still + 0x10;
     uint8_t saved[3];
     memcpy(saved, flags, 3);
-    if (read_metadata(still, open, -3, fresh) && !job->cancelled && ((Open *)open)->handle == handle &&
-        same(s, photo) && fresh->ready[1]) {
+    __atomic_store_n(&s->probe_open, open, __ATOMIC_RELEASE);
+    int loaded = read_metadata(still, open, -3, fresh);
+    __atomic_store_n(&s->probe_open, NULL, __ATOMIC_RELEASE);
+    if (!loaded || job->cancelled || ((Open *)open)->handle != handle || !same(s, photo)) {
+        s->main_complete = 0;
+    } else if (layer == 2 && fresh->ready[1]) {
         uint32_t n;
         memcpy(&n, fresh->screen + 0x28, sizeof(n));
         if (n >= 386 && n <= 0x10000u) {

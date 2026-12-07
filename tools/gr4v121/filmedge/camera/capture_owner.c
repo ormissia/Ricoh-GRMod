@@ -36,7 +36,7 @@ static uint32_t make_plan(Gr135ShotPlan *out, const Gr135NativeBudget *n, void *
     if (!w || !h || (w & 1) || w > 6192 || h > 4128)
         return original;
     Gr135ShotPlan proposal;
-    if (!gr135_plan_film(&proposal, shot, selection, bank, w, h))
+    if (!gr135_plan_border(&proposal, shot, selection, bank, w, h))
         return original;
     uintptr_t calc = 0;
     n->init_calculator(&calc);
@@ -69,20 +69,30 @@ uint32_t gr135_capture_budget(Gr135Bridge *b, const Gr135NativeBudget *n, void *
     Gr135CaptureOwner *o = find(b, shot);
     if (o)
         return o->plan.recipe == recipe ? o->requested_bytes : original;
+    uint32_t review_shot = gr135_review_accept(&b->review);
     o = reserve(b, shot);
-    if (!o)
+    if (!o) {
+        gr135_review_retire(&b->review, review_shot);
         return original;
+    }
     o->encoded = (Gr135EncodedPhoto){0};
     o->native = n;
     o->use_original_layout = 0;
     o->pending_counter = NULL;
+    o->review_shot = review_shot;
     o->requested_bytes = make_plan(&o->plan, n, recipe, shot, selection, bank, original);
+    if (!o->plan.shot)
+        gr135_review_retire(&b->review, review_shot);
     __atomic_store_n(&o->shooting_info, shot, __ATOMIC_RELEASE);
     return o->requested_bytes;
 }
 static Gr135CaptureOwner *projected(Gr135Bridge *b, const void *shot, void *recipe) {
     Gr135CaptureOwner *o = find(b, shot);
     return o && o->plan.shot == shot && o->plan.recipe == recipe && !o->use_original_layout ? o : NULL;
+}
+uint32_t gr135_capture_review_shot(Gr135Bridge *b, const void *shot) {
+    Gr135CaptureOwner *o = find(b, shot);
+    return o && __atomic_load_n(&o->encoded.state, __ATOMIC_ACQUIRE) == GR135_FRAMED ? o->review_shot : 0;
 }
 uint32_t gr135_capture_maximum(Gr135Bridge *b, const Gr135NativeBudget *n, void *calc, const void *shot,
                                void *recipe) {
@@ -149,6 +159,7 @@ int gr135_capture_failed_batch(const void *photo_packet) {
 void gr135_capture_release(Gr135Bridge *b, const void *shot) {
     Gr135CaptureOwner *o = find(b, shot);
     if (o) {
+        gr135_review_retire(&b->review, o->review_shot);
         /* Reuse a failed exposure only if no later photo has taken a number. */
         if (o->pending_counter) {
             uint32_t after = o->exposure + 1;

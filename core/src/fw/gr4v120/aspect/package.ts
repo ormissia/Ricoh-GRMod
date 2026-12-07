@@ -362,7 +362,7 @@ function parseRecord(rtos: Uint8Array): ParsedRecord | null {
             if (f5 & FEATURE5_FILM_EDGE_135) {
               if (release !== '1.21' || p >= rec.length) return null;
               const count = rec[p++];
-              if (!count || count > FILMEDGE_CATALOG.length || p + count > rec.length) return null;
+              if (count > FILMEDGE_CATALOG.length || p + count > rec.length) return null;
               const choices = rec.subarray(p, p + count);
               if (choices.some((c) => !c || c > FILMEDGE_CATALOG.length) || new Set(choices).size !== count) return null;
               p += count;
