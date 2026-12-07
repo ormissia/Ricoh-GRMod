@@ -20,6 +20,8 @@
 #define screen_present ROM(0x536c33a4, int, void *, unsigned, unsigned, unsigned)
 #define delay ROM(0x5390a920, int, unsigned)
 #define enable_playback ROM(0x536c6680, int, void)
+#define image_manager ROM(0x536c34fc, void *, void)
+#define reset_images ROM(0x536c3800, void, void *)
 #define media_manager ROM(0x537009ec, uint8_t *, void)
 #define find_file ROM(0x53701108, int, void *, const void *, uint32_t *, uint32_t *)
 #define select_index ROM(0x53701868, void, void *, unsigned, uint32_t, void *)
@@ -168,12 +170,12 @@ int gr135_playback_enable(Gr135PendingPlayback *play, Gr135ReviewCache *cache) {
     gr135_playback_present(play, cache);
     int enabled = enable_playback();
     uint32_t photo = wanted(play, cache, play->worker);
-    if (!enabled || !photo || play->shown != play->worker)
+    if (!photo || play->shown != play->worker)
         return enabled;
     /* Look up and select by DCF on the Media task, which owns the mutable album. */
     uint8_t *manager = media_manager();
     unsigned medium = manager[5];
-    for (unsigned i = 0; i <= 300; ++i) {
+    for (unsigned i = 0; i <= 60; ++i) {
         if (wanted(play, cache, play->worker) != photo)
             return enabled;
         uint32_t key = file_for(play, medium, photo);
@@ -184,6 +186,9 @@ int gr135_playback_enable(Gr135PendingPlayback *play, Gr135ReviewCache *cache) {
             const FileKey *current = (const FileKey *)(manager + 6);
             if (!result && current->medium == medium && dcf(current) == key &&
                 wanted(play, cache, play->worker) == photo) {
+                /* The selector changes the album key. Discard the previous photo's
+                   cached metadata and compressed layers before the native load. */
+                reset_images(image_manager());
                 play->matched_medium = medium;
                 play->matched_file = key;
                 return 1;
@@ -191,7 +196,7 @@ int gr135_playback_enable(Gr135PendingPlayback *play, Gr135ReviewCache *cache) {
         } else if (photo != gr135_review_latest(cache)) {
             return enabled;
         }
-        if (!delay(10))
+        if (!delay(50))
             break;
     }
     /* Let the regular controller retry while this photo's file is still pending. */

@@ -1186,9 +1186,11 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
      installRaw(patch, ratios);
      installState(patch, ratios, menu.activeBitmap);
      installImageIdentity(patch, ratios);
-     if (revision >= 2) installPlaybackDecode(patch);
-   }
+-    if (revision >= 2) installPlaybackDecode(patch);
+-  }
 -  if (features.adjSoftFocus) icons = installAdjSoftFocus(patch, icons);
++  }
++  if ((ratios.length && revision >= 2) || features.filmEdge135) installPlaybackDecode(patch);
 +  // 0.8.11: exposure preview as a setting, soft focus's line in the still menu (test 080; the still
 +  // menu then has more than 38 lines: `menuwide.ts`).
 +  if (features.softFocusMenu && !features.adjSoftFocus) fail('internal', 'soft focus menu line without soft focus');
@@ -2510,7 +2512,7 @@ diff --git a/core/src/fw/gr4v120/aspect/filmedge-menu.ts b/core/src/fw/gr4v120/a
 new file mode 100644
 --- /dev/null
 +++ b/core/src/fw/gr4v120/aspect/filmedge-menu.ts
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,306 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +import { FILMEDGE_CATALOG } from '../../gr4v121/aspect/filmedge-catalog';
 +import { FILMEDGE_FORMAT_NAMES, GR_BORDER_STYLES, filmEdgeLists } from '../../gr4v121/aspect/filmedge-selection';
@@ -2593,23 +2595,24 @@ new file mode 100644
 +
 +type FilmMenu = ReturnType<typeof filmEdgeMenu>;
 +
-+function stockPreviewIcon(id: number, coverIndex: number, swatchIndex: number) {
-+  const swatchX = FILM_COVER_SIZE + 16;
-+  const swatchY = (FILM_COVER_SIZE - FILM_PREVIEW_HEIGHT) / 2;
-+  const w = swatchX + FILM_PREVIEW_WIDTH, h = FILM_COVER_SIZE;
++type PreviewImage = { width: number; height: number; rgba: Uint8Array };
++
++function menuPreviewIcon(id: number, logo: PreviewImage, preview: PreviewImage) {
++  const previewX = logo.width + 16;
++  const w = previewX + preview.width, h = Math.max(logo.height, preview.height);
 +  const px = new Uint8Array(w * h * 4);
-+  const cover = filmEdgeCoverRgba(coverIndex), swatch = filmEdgePreviewRgba(swatchIndex);
-+  for (let y = 0; y < FILM_COVER_SIZE; y++) {
-+    px.set(cover.subarray(y * FILM_COVER_SIZE * 4, (y + 1) * FILM_COVER_SIZE * 4), y * w * 4);
-+  }
-+  for (let y = 0; y < FILM_PREVIEW_HEIGHT; y++) {
-+    px.set(swatch.subarray(y * FILM_PREVIEW_WIDTH * 4, (y + 1) * FILM_PREVIEW_WIDTH * 4), ((swatchY + y) * w + swatchX) * 4);
++  for (const [x, image] of [[0, logo], [previewX, preview]] as const) {
++    const top = Math.floor((h - image.height) / 2);
++    const stride = image.width * 4;
++    for (let y = 0; y < image.height; y++) {
++      px.set(image.rgba.subarray(y * stride, (y + 1) * stride), ((top + y) * w + x) * 4);
++    }
 +  }
 +  return { id, w, h, px };
 +}
 +
 +function addBorderPreviews(p: Patch, iconbin: Uint8Array, m: FilmMenu): Uint8Array {
-+  const images = new Map<string, ReturnType<typeof stockPreviewIcon>>();
++  const images = new Map<string, ReturnType<typeof menuPreviewIcon>>();
 +  const covers = new Set<number>();
 +  // Ratio, flash and shutdown icons may already occupy slots below the battery icons.
 +  let next = 800;
@@ -2618,14 +2621,15 @@ new file mode 100644
 +    if (next >= BATTERY_ICON_ID) throw new FirmwareError('no-space', 'No icon slot for the border preview');
 +    return next++;
 +  };
-+  const grPreviews: ReturnType<typeof stockPreviewIcon>[] = [];
++  const grLogos = GR_BORDER_ICONS.map((item) =>
++    ({ width: FILM_ROW_ICON_SIZE, height: FILM_ROW_ICON_SIZE, rgba: grBorderRgba(item) }));
++  const grPreviews: ReturnType<typeof menuPreviewIcon>[] = [];
 +  m.rows.forEach((choices, format) => {
 +    if (!choices.length) return;
 +    const ids = choices.map(choice => {
 +      if (format === GR_FORMAT) {
-+        const { width: w, height: h, rgba: px } = grBorderPreview(choice - 1);
 +        const id = allocate();
-+        grPreviews.push({ id, w, h, px });
++        grPreviews.push(menuPreviewIcon(id, grLogos[choice - 1], grBorderPreview(choice - 1)));
 +        return id;
 +      }
 +      const cover = filmEdgeCoverIndex(choice, format === 1), swatch = filmEdgePreviewIndex(choice, format === 1);
@@ -2633,7 +2637,8 @@ new file mode 100644
 +      const key = `${cover}/${swatch}`;
 +      let image = images.get(key);
 +      if (!image) {
-+        image = stockPreviewIcon(allocate(), cover, swatch);
++        image = menuPreviewIcon(allocate(), { width: FILM_COVER_SIZE, height: FILM_COVER_SIZE, rgba: filmEdgeCoverRgba(cover) },
++          { width: FILM_PREVIEW_WIDTH, height: FILM_PREVIEW_HEIGHT, rgba: filmEdgePreviewRgba(swatch) });
 +        images.set(key, image);
 +      }
 +      return image.id;
@@ -2649,8 +2654,7 @@ new file mode 100644
 +    if (id >= GR_FORMAT_ICON) throw new FirmwareError('no-space', 'No icon slot for the film stock cover');
 +    rowIcons.push({ id, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: filmEdgeCoverRgba(cover, true) });
 +  }
-+  const grIcons = GR_BORDER_ICONS.map((item, i) =>
-+    ({ id: GR_STYLE_ICON + i, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: grBorderRgba(item) }));
++  const grIcons = grLogos.map(({ width: w, height: h, rgba: px }, i) => ({ id: GR_STYLE_ICON + i, w, h, px }));
 +  if (ICON_CATALOG + (GR_STYLE_ICON + grIcons.length) * 4 > TEXT_CATALOG)
 +    throw new FirmwareError('no-space', 'No icon slot for the GR border');
 +  return addMenuIcons(p, iconbin, [...images.values(), ...grPreviews, ...rowIcons, ...grIcons]);
