@@ -50,11 +50,11 @@ def check_jpeg_sizes(cam, recipe, context, module):
     gauge = 0 if cam.r32(menu + 12) else 1
     stock = cam.r8(cam.r32(menu + 4 + gauge * 4))
     cam.w32(cam.r32(menu), settings)
-    cam.w32(settings + 4, gauge | 0x100 | stock << (16 + 8 * gauge))
+    cam.w16(sim.CUR + 4 + 0xd6, (gauge << 15) | (1 << 7) | (stock << (8 * gauge)))
     assert cam.call(selection) == 2 * stock + gauge
-    enable = cam.r32(context + 27 * 4)
-    if enable:
-        cam.w8(enable, cam.r8(enable) | 1)
+    hdr_switch = cam.r32(context + 27 * 4)
+    if hdr_switch:
+        cam.w8(hdr_switch, cam.r8(hdr_switch) & ~1)  # Camera HDR is active-low.
 
     sizes = ('L', 'M', 'S', 'XS')
     dimensions = [(6192, 4128), (4944, 3296), (3504, 2336), (1920, 1280)]

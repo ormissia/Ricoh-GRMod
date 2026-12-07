@@ -64,7 +64,7 @@
  * five stood at their N-slot places with the room of slots 6..N empty to their right.)
  */
 import { FirmwareError } from '../../types';
-import { assembleWords, branchTarget, branchWord, movWord } from './arm';
+import { assembleWords, branchTarget, branchWord, movImmediate, movWord } from './arm';
 import { LANGUAGES, Patch, TEXT_CATALOG, concat, expectWord, u32le, utf16z, widenTextRows } from './build';
 import { LIST_CONTROLLER_ID, SUBMENU_CONTROLLER_ID, SUB_RECORD, SUB_SET_ICON, addListRecords, addSubmenuRecord, hookControllerFactory, submenuTable } from './datestamp-menu';
 import { ADJSLOTS_CODE, ADJSLOTS_ENTRY } from './adjslots-code';
@@ -319,7 +319,7 @@ const SUBMENU_OFFICIAL: readonly (readonly [number, number])[] = [
   [adr(0x531e3b34), 0xe5925014],
 ];
 
-/** The last ADJ function: 0x14, or 0x15 with exposure preview on the ADJ lever (set by `installAdjSlots`). */
+/** Last ADJ function installed for this build; extra slots store it in five bits. */
 let MAX_FUNCTION = 0x14;
 
 /** r1 = the function of slot k (5..7) as kept (above the last: none); r2 its byte's address. */
@@ -476,7 +476,7 @@ export function installAdjSlots(patch: Patch, n: number, options: { menu?: boole
   const functionTable = options.functionTable ?? 0;
   // Constant Light (`lamp.ts`) and Sensor Shift (`shift.ts`) add one more each: `lastFunction`.
   MAX_FUNCTION = functionTable ? options.lastFunction ?? 0x15 : 0x14;
-  if (!(MAX_FUNCTION >= 0x14 && MAX_FUNCTION <= 0x17)) fail('internal', 'ADJ slots: the last ADJ function');
+  if (!(MAX_FUNCTION >= 0x14 && MAX_FUNCTION <= 0x1f)) fail('internal', 'ADJ slots: the last ADJ function');
   if (!(Number.isInteger(n) && n >= ADJ_SLOTS_MIN && n <= ADJ_SLOTS_MAX)) fail('internal', 'ADJ slots: 5 to 8');
   for (const [at, word] of OFFICIAL) expectWord(patch, at, word);
   const officialTable = patch.readMapped(VIEW_TABLE, OFFICIAL_VIEWS * VIEW_ENTRY);
@@ -568,4 +568,113 @@ export function installAdjSlots(patch: Patch, n: number, options: { menu?: boole
   patch.setWord(COMMIT_SET, branchWord(COMMIT_SET, setPosition), 'ADJ slots: the slot last used');
 
   if (options.menu !== false && n > 5) installMenu(patch, n);
+}
+
+const ADJ_TABLE = adr(0x53dc9dfc);
+const ADJ_RECORD = 0x5c;
+const ADJ_OFFICIAL_FUNCTIONS = 21;
+const CROP = 0x13;
+const H_ENTER = 0x00;
+const H_LEAVE = 0x08;
+const H_DRAW = 0x18;
+const H_IS_CURRENT = 0x20;
+const H_SET = 0x28;
+const H_COUNT = 0x30;
+/** Every MOVW / MOVT pair that loads the ADJ function table's address: [movw, movt, register] (as `exposure.ts`, `lamp.ts`). */
+const ADJ_TABLE_SITES: readonly (readonly [number, number, number])[] = [
+  [adr(0x531bd4c4), adr(0x531bd4d4), 4], [adr(0x531bee8c), adr(0x531bee94), 2], [adr(0x531bf028), adr(0x531bf030), 3], [adr(0x531bf0c4), adr(0x531bf0cc), 2],
+  [adr(0x531bf5c0), adr(0x531bf5c8), 2], [adr(0x531bffd4), adr(0x531bffdc), 2], [adr(0x531c0030), adr(0x531c0038), 2], [adr(0x531c0128), adr(0x531c0130), 2],
+  [adr(0x531c01b4), adr(0x531c01bc), 2], [adr(0x531c0240), adr(0x531c0248), 2], [adr(0x531c02e8), adr(0x531c02f0), 7], [adr(0x531c0434), adr(0x531c043c), 2],
+  [adr(0x531c05d4), adr(0x531c05dc), 2], [adr(0x531c06d0), adr(0x531c06e8), 4], [adr(0x531c09dc), adr(0x531c09e4), 6], [adr(0x531c0ae8), adr(0x531c0af0), 2],
+  [adr(0x531c0b94), adr(0x531c0b9c), 2], [adr(0x531c0bfc), adr(0x531c0c0c), 7], [adr(0x531c0cb8), adr(0x531c0cc8), 7], [adr(0x531c0e9c), adr(0x531c0ea4), 2],
+  [adr(0x531c1060), adr(0x531c1064), 3], [adr(0x531c1220), adr(0x531c1228), 2],
+];
+const ADJ_TABLE_END = adr(0x531bd600);
+const ADJ_NAME_OF = adr(0x5338f484); // (resources, function) -> text: cmp r1, #0 first
+const ADJ_ICON_OF = adr(0x53390e40); // (resources, function, variant) -> icon: cmp r1, #0 first
+const ADJ_LIST_LOW = adr(0x531dc834);
+const ADJ_LIST_HIGH = adr(0x531dc844);
+const ADJ_LIST_LENGTH = adr(0x531dc860);
+
+/** What the word at `at` (the entry of a lookup: `cmp r1, #0`, or an earlier addition's branch) goes on to. */
+export function menuLookupTail(patch: Patch, at: number): string {
+  const first = patch.word(at);
+  if (first === 0xe3510000) return `cmp r1, #0; b #${at + 4}`;
+  if (first >>> 24 === 0xea) return `b #${branchTarget(at, first)}`;
+  return fail('unexpected-layout', 'menu lookup does not start as expected');
+}
+
+interface AdjFunction {
+  name: number;
+  icon: number;
+  draw: number;
+  current: number;
+  set: number;
+  count: number;
+  enter?: number;
+  leave?: number;
+}
+
+/** Append a selectable function to the native ADJ strip and its assignment menu. */
+export function appendAdjFunction(patch: Patch, fn: number, item: AdjFunction): number {
+  const at = ADJ_TABLE_SITES.map(([low, high, r]) => {
+    const a = patch.word(low), b = patch.word(high);
+    if (a !== movWord(r, movImmediate(a)) || b !== movWord(r, movImmediate(b), true)) fail('unexpected-layout', 'ADJ function table site is not a MOVW/MOVT pair');
+    return (movImmediate(a) | (movImmediate(b) << 16)) >>> 0;
+  });
+  const old = at[0];
+  if (at.some((t) => t !== old)) fail('unexpected-layout', 'ADJ function table is not where it was expected');
+  const functions = (patch.word(ADJ_TABLE_END) - old) / ADJ_RECORD;
+  if (functions !== fn || !(fn >= ADJ_OFFICIAL_FUNCTIONS && fn <= 0x1f) || (old === ADJ_TABLE) !== (fn === ADJ_OFFICIAL_FUNCTIONS)) fail('unexpected-layout', 'ADJ function table does not have the functions expected');
+  const crop = patch.read(old + CROP * ADJ_RECORD, ADJ_RECORD);
+  const cv = new DataView(crop.buffer);
+  if (cv.getUint32(0x10, true) !== adr(0x531bb654) || cv.getUint32(0x38, true) !== 0 || cv.getUint32(0x3c, true) !== adr(0x531bdf1c) || cv.getUint32(0x40, true) !== 0) fail('unexpected-layout', 'Crop record of the ADJ table is not as expected');
+  for (const off of [H_DRAW, H_IS_CURRENT, H_SET, H_COUNT]) if (cv.getUint32(off, true) === 0 || cv.getUint32(off + 4, true) !== 0) fail('unexpected-layout', 'Crop record of the ADJ table is not as expected');
+  for (const off of [H_ENTER, H_ENTER + 4, H_LEAVE, H_LEAVE + 4]) if (cv.getUint32(off, true) !== 0) fail('unexpected-layout', 'Crop record of the ADJ table is not as expected');
+
+  const record = crop.slice();
+  const rv = new DataView(record.buffer);
+  rv.setUint32(H_ENTER, item.enter ?? 0, true);
+  rv.setUint32(H_LEAVE, item.leave ?? 0, true);
+  rv.setUint32(H_DRAW, item.draw, true);
+  rv.setUint32(H_IS_CURRENT, item.current, true);
+  rv.setUint32(H_SET, item.set, true);
+  rv.setUint32(H_COUNT, item.count, true);
+  rv.setUint32(0x3c, 0, true); // no "disabled" check (Crop's would disable it with Crop)
+
+  // --- The table, copied with the record; every reference moved.
+  const table = patch.append(concat([patch.read(old, fn * ADJ_RECORD), record]), 16);
+  for (const [low, high, r] of ADJ_TABLE_SITES) {
+    patch.setWord(low, movWord(r, lo(table)), 'ADJ function table, low half');
+    patch.setWord(high, movWord(r, hi(table), true), 'ADJ function table, high half');
+  }
+  patch.setWord(ADJ_TABLE_END, table + (fn + 1) * ADJ_RECORD, 'end of the ADJ function table');
+
+  // --- Name and icon (before the camera's own cases, or an earlier addition's).
+  const nameTail = menuLookupTail(patch, ADJ_NAME_OF);
+  const name = patch.append((a) => assembleWords(
+    `cmp r1, #${fn}; movweq r0, #${item.name}; bxeq lr
+     ${nameTail}`, a), 16);
+  patch.setWord(ADJ_NAME_OF, branchWord(ADJ_NAME_OF, name), 'ADJ function name');
+  const iconTail = menuLookupTail(patch, ADJ_ICON_OF);
+  const icon = patch.append((a) => assembleWords(
+    `cmp r1, #${fn}; bne other
+     cmp r2, #0; movne r0, #0; movweq r0, #${item.icon}; bx lr
+     other: ${iconTail}`, a), 16);
+  patch.setWord(ADJ_ICON_OF, branchWord(ADJ_ICON_OF, icon), 'ADJ function icon');
+
+  // --- ADJ Mode Setting: the functions offered, the new one last.
+  const listAt = (movImmediate(patch.word(ADJ_LIST_LOW)) | (movImmediate(patch.word(ADJ_LIST_HIGH)) << 16)) >>> 0;
+  expectWord(patch, ADJ_LIST_LOW, movWord(4, lo(listAt)));
+  expectWord(patch, ADJ_LIST_HIGH, movWord(4, hi(listAt), true));
+  const lengthWord = patch.word(ADJ_LIST_LENGTH);
+  if ((lengthWord & 0xffffff00) >>> 0 !== 0xe2846000) fail('unexpected-layout', 'ADJ function list length is not as expected');
+  const list = [...patch.read(listAt, lengthWord & 0xff)];
+  if (list.includes(fn) || list.some((f) => f >= fn)) fail('unexpected-layout', 'ADJ function list is not as expected');
+  list.push(fn);
+  const newList = patch.append(Uint8Array.from(list), 16);
+  patch.setWord(ADJ_LIST_LOW, movWord(4, lo(newList)), 'ADJ function list, low half');
+  patch.setWord(ADJ_LIST_HIGH, movWord(4, hi(newList), true), 'ADJ function list, high half');
+  patch.setWord(ADJ_LIST_LENGTH, 0xe2846000 | list.length, 'ADJ function list length');
+  return table;
 }

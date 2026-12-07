@@ -72,6 +72,15 @@ export function filmEdgeCaptureBank(stockIds: readonly string[] | undefined, med
 PREVIEW_WIDTH = 320
 PREVIEW_HEIGHT = 60
 PREVIEW_GAP = 4
+COVER_SIZE = 64
+ROW_ICON_SIZE = 40
+FORMAT_ICON_WIDTH = ROW_ICON_SIZE + 4
+COVER_DIR = HERE.parents[2] / "ui/src/assets/film-covers"
+COVER_ALIASES = {
+    "kodak_ektachrome_e100_2": "kodak_ektachrome_100",
+    "kodak_portra_800_push1": "kodak_portra_800",
+    "kodak_portra_800_push2": "kodak_portra_800",
+}
 
 
 def menu_renderer(output, cache):
@@ -150,6 +159,111 @@ export function filmEdgePreviewRgba(index: number): Uint8Array {
     (destination / "filmedge-previews.ts").write_text("\n".join(output))
 
 
+def generic_cover(medium):
+    from PIL import Image, ImageDraw
+
+    icon = Image.new("RGBA", (COVER_SIZE, COVER_SIZE))
+    draw = ImageDraw.Draw(icon)
+    rim, body, paper = "#d6d6d6", "#454545", "#a6a6a6"
+    if medium:
+        draw.rounded_rectangle((15, 9, 48, 54), 5, fill=body, outline=rim, width=2)
+        draw.rectangle((16, 23, 47, 39), fill=paper)
+        draw.text((32, 31), "120", fill=body, anchor="mm")
+        for y in (6, 53):
+            draw.rounded_rectangle((10, y, 53, y + 5), 2, fill=rim)
+    else:
+        draw.rounded_rectangle((30, 21, 56, 49), 3, fill=paper)
+        for x in (40, 47):
+            for y in (24, 43):
+                draw.rectangle((x, y, x + 3, y + 2), fill=body)
+        draw.rounded_rectangle((8, 10, 36, 54), 5, fill=body, outline=rim, width=2)
+        draw.rectangle((10, 24, 34, 39), fill=paper)
+        draw.rectangle((16, 5, 28, 10), fill=rim)
+    return icon.tobytes()
+
+
+def format_icon(medium):
+    from PIL import Image, ImageDraw, ImageFont
+
+    icon = Image.new("RGBA", (FORMAT_ICON_WIDTH, ROW_ICON_SIZE))
+    draw = ImageDraw.Draw(icon)
+    rim, body, label = "#dedede", "#373737", "#f6f5f0"
+    if medium:
+        draw.rounded_rectangle((6, 5, 33, 34), radius=4, fill=body, outline=rim)
+        for y in (2, 32):
+            draw.rounded_rectangle((2, y, 37, y + 4), radius=2, fill=rim)
+        band, number = (6, 11, 33, 28), "120"
+    else:
+        draw.rounded_rectangle((25, 12, 39, 32), radius=2, fill=rim)
+        for x in (30, 35):
+            for y in (14, 28):
+                draw.rectangle((x, y, x + 2, y + 2), fill=body)
+        draw.rectangle((9, 2, 20, 7), fill=rim)
+        draw.rounded_rectangle((1, 6, 28, 36), radius=4, fill=body, outline=rim)
+        band, number = (1, 13, 28, 30), "135"
+    draw.rectangle(band, fill=label)
+    draw.text(((band[0] + band[2]) // 2, (band[1] + band[3]) // 2), number,
+              font=ImageFont.load_default(size=16), fill="#171717", anchor="mm")
+    return icon.tobytes()
+
+
+def package_covers(destination, stocks):
+    from PIL import Image, ImageOps
+
+    covers = [generic_cover(False), generic_cover(True)]
+    by_path = {}
+
+    def add_cover(path):
+        if not path.is_file():
+            return None
+        if path not in by_path:
+            with Image.open(path) as source:
+                art = ImageOps.contain(source.convert("RGB"), (COVER_SIZE, COVER_SIZE), Image.Resampling.LANCZOS)
+            icon = Image.new("RGBA", (COVER_SIZE, COVER_SIZE))
+            icon.paste(art, ((COVER_SIZE - art.width) // 2, (COVER_SIZE - art.height) // 2))
+            by_path[path] = len(covers)
+            covers.append(icon.tobytes())
+        return by_path[path]
+
+    small_indices, medium_indices = [], []
+    for stock_id, _ in stocks:
+        name = COVER_ALIASES.get(stock_id, stock_id)
+        small = add_cover(COVER_DIR / "camera" / f"{name}.135.jpg") or add_cover(COVER_DIR / f"{name}.jpg")
+        medium = add_cover(COVER_DIR / "camera" / f"{name}.120.jpg")
+        small_indices.append(small or 0)
+        medium_indices.append(medium or small or 1)
+    output = [HEADER, "import { unzlibSync } from 'fflate';", "",
+              f"export const FILM_COVER_SIZE = {COVER_SIZE};",
+              f"export const FILM_ROW_ICON_SIZE = {ROW_ICON_SIZE};",
+              f"export const FILM_FORMAT_ICON_WIDTH = {FORMAT_ICON_WIDTH};"]
+    row_covers = (Image.frombytes("RGBA", (COVER_SIZE, COVER_SIZE), rgba)
+                  .resize((ROW_ICON_SIZE, ROW_ICON_SIZE), Image.Resampling.LANCZOS).tobytes() for rgba in covers)
+    for key, images in (("covers", covers), ("rowCovers", row_covers), ("formats", map(format_icon, (False, True)))):
+        output.append(f"const {key}: readonly string[] = [")
+        for rgba in images:
+            output.append(f'  "{base64.b64encode(zlib.compress(rgba, 9)).decode()}",')
+        output.append("];")
+    output.extend([f"const covers135: readonly number[] = {json.dumps(small_indices)};",
+                   f"const covers120: readonly number[] = {json.dumps(medium_indices)};", """
+export function filmEdgeCoverIndex(choice: number, medium: boolean): number {
+  return (medium ? covers120 : covers135)[choice - 1] ?? Number(medium);
+}
+
+function unpack(packed: string): Uint8Array {
+  return unzlibSync(Uint8Array.from(atob(packed), (c) => c.charCodeAt(0)));
+}
+
+export function filmEdgeCoverRgba(index: number, row = false): Uint8Array {
+  return unpack((row ? rowCovers : covers)[index]);
+}
+
+export function filmEdgeFormatRgba(medium: boolean): Uint8Array {
+  return unpack(formats[Number(medium)]);
+}
+"""])
+    (destination / "filmedge-covers.ts").write_text("\n".join(output))
+
+
 def package(profiles, destination):
     manifest = json.loads((profiles / "profiles.json").read_text())
     if not manifest:
@@ -193,6 +307,7 @@ def package(profiles, destination):
         BANK,
     ])
     destination.mkdir(parents=True, exist_ok=True)
+    package_covers(destination, stocks)
     with tempfile.TemporaryDirectory() as temporary:
         renderer = menu_renderer(Path(temporary), profiles / ".sources")
         package_previews(renderer, profiles, destination, stocks)

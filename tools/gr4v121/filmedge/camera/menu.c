@@ -1,19 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include <stdint.h>
 
-enum { RECORD = 75, MAGIC = 0x314d4546, FORMAT_135 = 0, FORMAT_120 = 1 };
+enum { RECORD = 75, MAGIC = 0x314d4546, FORMAT_135 = 0 };
 typedef struct {
     uint32_t magic;
-    union {
-        struct { uint8_t format, enabled, last[2]; };
-        uint32_t selection;
-    };
+    uint32_t reserved;
     uint32_t counters[2];
-} FilmSettings;
+} CounterRecord;
 
 typedef struct {
-    FilmSettings *settings;
-    uint32_t stock_menu;
+    CounterRecord *counters;
+    uint32_t picker; /* 0 for End Screen, otherwise the open format index plus one. */
 } FilmRuntime;
 
 typedef struct {
@@ -22,10 +19,10 @@ typedef struct {
     uint32_t count[2];
     const uint8_t *membership;
     const uint16_t *icons[2];
-    uint32_t name_base, stock_title;
+    uint32_t name_base, format_title_base;
 } FilmMenu;
 
-_Static_assert(sizeof(FilmSettings) == 16 && __builtin_offsetof(FilmSettings, counters) == 8, "settings layout");
+_Static_assert(sizeof(CounterRecord) == 16 && __builtin_offsetof(CounterRecord, counters) == 8, "settings layout");
 
 #define NATIVE(address, type) ((type)(uintptr_t)(address))
 #define STORAGE NATIVE(0x53aaab54, void *(*)(void))
@@ -45,88 +42,73 @@ static int valid(const FilmMenu *m, unsigned format, unsigned stock) {
     return stock > 0 && stock < 128 && (m->membership[stock] & (1u << format));
 }
 
-/* Publish after reading the record so the first menu and capture callers can race without
-   reading partially initialized choices or replacing counters already used by a capture. */
-static FilmSettings *settings(const FilmMenu *m) {
-    FilmSettings *cached = __atomic_load_n(&m->runtime->settings, __ATOMIC_ACQUIRE);
-    if (cached) return cached;
+/* These two alignment bytes of the native 0xB44-byte UserData record travel with BOX and dial saves. */
+#define USER_CHOICE ((uint16_t *)(uintptr_t)(0x550832a8u + 4 + 0xd6))
+typedef struct { unsigned format, enabled, last[2]; } FilmChoice;
+
+static FilmChoice choice(const FilmMenu *m) {
+    uint16_t raw = __atomic_load_n(USER_CHOICE, __ATOMIC_ACQUIRE);
+    FilmChoice c = {raw >> 15, (raw >> 7) & 1u, {raw & 127u, (raw >> 8) & 127u}};
+    if (!m->count[c.format]) {
+        c.format = FORMAT_135;
+        c.enabled = 0;
+    }
+    if (!valid(m, c.format, c.last[c.format])) c.enabled = 0;
+    for (unsigned f = 0; f < 2; ++f)
+        if (!valid(m, f, c.last[f])) c.last[f] = m->count[f] ? m->rows[f][0] : 0;
+    return c;
+}
+
+uint32_t fm_read(const FilmMenu *m) {
+    FilmChoice c = choice(m);
+    return c.enabled ? 2 * c.last[c.format] + c.format : 0;
+}
+
+unsigned fm_format(const FilmMenu *m) {
+    return choice(m).format;
+}
+
+uint32_t *fm_counters(const FilmMenu *m) {
+    CounterRecord *saved = __atomic_load_n(&m->runtime->counters, __ATOMIC_ACQUIRE);
+    if (saved) return saved->counters;
     void *ap = store();
     if (!ap) return 0;
-    FilmSettings *s = ALLOC(sizeof(*s));
+    CounterRecord *s = ALLOC(sizeof(*s));
     if (!s) return 0;
-    *s = (FilmSettings){.magic = MAGIC};
+    *s = (CounterRecord){.magic = MAGIC};
     if (EXISTS(ap, RECORD) && SIZE(ap, RECORD) == sizeof(*s)) {
         if (!READ(ap, RECORD, sizeof(*s), s)) {
             FREE(s);
             return 0;
         }
-        if (s->magic != MAGIC) *s = (FilmSettings){.magic = MAGIC};
+        if (s->magic != MAGIC) *s = (CounterRecord){.magic = MAGIC};
     }
-    if (s->format > FORMAT_120 || !m->count[s->format]) {
-        s->format = FORMAT_135;
-        s->enabled = 0;
-    }
-    if (!valid(m, s->format, s->last[s->format])) s->enabled = 0;
-    for (unsigned f = 0; f < 2; ++f) {
-        if (!valid(m, f, s->last[f])) s->last[f] = m->count[f] ? m->rows[f][0] : 0;
-    }
-    if (__atomic_compare_exchange_n(&m->runtime->settings, &cached, s, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
-        return s;
+    if (__atomic_compare_exchange_n(&m->runtime->counters, &saved, s, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+        return s->counters;
     FREE(s);
-    return cached;
+    return saved->counters;
 }
 
-uint32_t fm_read(const FilmMenu *m) {
-    FilmSettings *s = settings(m);
-    if (!s) return 0;
-    /* One aligned read for both the format and its confirmed stock. */
-    uint32_t selection = __atomic_load_n(&s->selection, __ATOMIC_ACQUIRE);
-    unsigned f = selection & 0xff;
-    unsigned last = (selection >> (16 + 8 * f)) & 0xff;
-    return ((selection >> 8) & 0xff) && valid(m, f, last) ? 2 * last + f : 0;
-}
-
-uint32_t *fm_counters(const FilmMenu *m) {
-    FilmSettings *s = settings(m);
-    return s ? s->counters : 0;
-}
-
-unsigned fm_format(const FilmMenu *m) {
-    FilmSettings *s = settings(m);
-    return s ? s->format : FORMAT_135;
-}
-
-/* Menu operations only publish the choice word. The two exposure counters belong to the
-   capture pipeline and are copied at save time, never restored by a menu confirmation. */
-static void persist(FilmSettings *s) {
+void fm_save(const FilmMenu *m) {
+    CounterRecord *s = __atomic_load_n(&m->runtime->counters, __ATOMIC_ACQUIRE);
+    if (!s) return;
     void *ap = store();
     if (!ap) return;
-    FilmSettings copy = {.magic = MAGIC};
-    copy.selection = __atomic_load_n(&s->selection, __ATOMIC_ACQUIRE);
+    CounterRecord copy = {.magic = MAGIC};
     for (unsigned i = 0; i < 2; ++i)
         copy.counters[i] = __atomic_load_n(&s->counters[i], __ATOMIC_RELAXED);
     WRITE(ap, RECORD, sizeof(copy), &copy);
 }
 
-void fm_save(const FilmMenu *m) {
-    FilmSettings *s = __atomic_load_n(&m->runtime->settings, __ATOMIC_ACQUIRE);
-    if (s) persist(s);
+static void write_choice(FilmChoice c) {
+    uint16_t raw = c.last[0] | (c.enabled << 7) | (c.last[1] << 8) | (c.format << 15);
+    __atomic_store_n(USER_CHOICE, raw, __ATOMIC_RELEASE);
 }
 
-enum { OFF, FORMAT, STOCK };
-
-void fm_choose(unsigned action, unsigned index, const FilmMenu *m) {
-    FilmSettings *s = settings(m);
-    if (!s) return;
-    uint32_t choice = __atomic_load_n(&s->selection, __ATOMIC_ACQUIRE);
-    uint8_t *v = (uint8_t *)&choice;
-    if (action == OFF) v[1] = 0;
-    else if (action == FORMAT && index < 2 && m->count[index]) v[0] = index;
-    else if (action == STOCK && index < m->count[v[0]]) {
-        v[2 + v[0]] = m->rows[v[0]][index];
-        v[1] = 1;
-    } else return;
-    __atomic_store_n(&s->selection, choice, __ATOMIC_RELEASE);
+void fm_disable(const FilmMenu *m) {
+    FilmChoice c = choice(m);
+    c.enabled = 0;
+    write_choice(c);
 }
 
 typedef struct {
@@ -149,7 +131,7 @@ typedef void (*SetRect)(void *, const int *);
 #define GRAPHIC_ALIGN_X NATIVE(0x5359aabc, SetValue)
 #define GRAPHIC_ALIGN_Y NATIVE(0x5359aad0, SetValue)
 
-_Static_assert(__builtin_offsetof(FilmRuntime, stock_menu) == 4, "stock controller mode");
+_Static_assert(__builtin_offsetof(FilmRuntime, picker) == 4, "stock controller mode");
 _Static_assert(__builtin_offsetof(PreviewController, list) == 0x168, "End Screen widgets");
 
 static void set_rect(void *view, int x, int y, int w, int h) {
@@ -172,44 +154,52 @@ void fm_preview_restore(PreviewController *c) {
     preview_layout(c, 0);
 }
 
-static unsigned remembered_row(const FilmMenu *m, unsigned format) {
-    FilmSettings *s = settings(m);
-    if (s) for (unsigned row = 0; row < m->count[format]; ++row)
-        if (m->rows[format][row] == s->last[format]) return row;
+static unsigned picker_format(const FilmMenu *m) {
+    return m->runtime->picker - 1;
+}
+
+static unsigned remembered_row(const FilmMenu *m, unsigned format, unsigned stock) {
+    for (unsigned row = 0; row < m->count[format]; ++row)
+        if (m->rows[format][row] == stock) return row;
     return 0;
 }
 
 void fm_preview_refresh(PreviewController *c, const FilmMenu *m) {
-    unsigned f = fm_format(m), count = m->count[f], chosen = remembered_row(m, f);
+    FilmChoice selected = choice(m);
+    unsigned f = picker_format(m), count = m->count[f], chosen = remembered_row(m, f, selected.last[f]);
     preview_layout(c, 1);
-    TITLE_SET(c->title, m->stock_title);
+    TITLE_SET(c->title, m->format_title_base + f);
     LIST_SHOWN(c->list, count);
     for (unsigned row = 0; row < count; ++row) {
         void *item = LIST_ITEM(c->list, row);
-        ITEM_CHECK(item, row == chosen);
+        ITEM_CHECK(item, selected.enabled && selected.format == f && row == chosen);
         ITEM_TEXT(item, m->name_base + m->rows[f][row]);
     }
     if (count) LIST_FOCUS(c->list, chosen);
 }
 
 void fm_preview_footer(PreviewController *c, const FilmMenu *m) {
-    unsigned f = fm_format(m), row = LIST_SELECTED(c->list);
+    unsigned f = picker_format(m), row = LIST_SELECTED(c->list);
     if (row < m->count[f]) GRAPHIC_ICON(c->graphic, m->icons[f][row]);
     GRAPHIC_VISIBLE(c->graphic, row < m->count[f]);
 }
 
 unsigned fm_preview_confirm(PreviewController *c, const FilmMenu *m) {
-    unsigned f = fm_format(m), row = LIST_SELECTED(c->list);
+    unsigned f = picker_format(m), row = LIST_SELECTED(c->list);
     if (row >= m->count[f]) return 0;
-    unsigned previous = remembered_row(m, f);
-    fm_choose(STOCK, row, m);
+    FilmChoice selected = choice(m);
+    unsigned previous = remembered_row(m, f, selected.last[f]);
+    selected.format = f;
+    selected.last[f] = m->rows[f][row];
+    selected.enabled = 1;
+    write_choice(selected);
     ITEM_CHECK(LIST_ITEM(c->list, previous), 0);
     ITEM_CHECK(LIST_ITEM(c->list, row), 1);
     return 1;
 }
 
 void fm_preview_down(PreviewController *c, unsigned repeat, const FilmMenu *m) {
-    unsigned count = m->count[fm_format(m)];
+    unsigned count = m->count[picker_format(m)];
     if (count && (!repeat || LIST_SELECTED(c->list) < count - 1))
         LIST_MOVE(c->list, 1, 1);
 }

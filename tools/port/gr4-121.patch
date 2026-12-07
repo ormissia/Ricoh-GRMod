@@ -394,6 +394,879 @@ diff --git a/tools/gr4v121/grain/model.py b/tools/gr4v121/grain/model.py
  
  FULL_WIDTH = 6192
  OCTAVES = 4
+diff --git a/tools/gr4v121/hdrgain/check.py b/tools/gr4v121/hdrgain/check.py
+--- a/tools/gr4v121/hdrgain/check.py
++++ b/tools/gr4v121/hdrgain/check.py
+@@ -279,7 +279,7 @@
+     return cp + stride * h
+ 
+ 
+-def run_execute(m, y, stream, stream_at=STREAM, desc_slot=0x4C, packed=False):
++def run_execute(m, y, stream, stream_at=STREAM, desc_slot=0x4C, packed=False, shot=0):
+     """Execute on a configuration with the photo's picture and main stream."""
+     cfg, msg, desc = DATA + 0x1000, DATA + 0x2000, DATA + 0x3000
+     m.uc.mem_write(cfg, b'\0' * 0x100)
+@@ -290,6 +290,7 @@
+     pv_end = picture(m, pv, pv_y)
+     th = (pv_end + 0x1000) & ~0xFFF
+     picture(m, th, np.full((120, 160), 100, np.uint8))
++    m.w32(cfg + 0x34, shot)
+     m.w32(cfg + 0x3C, PLANES)
+     m.w32(cfg + 0x40, pv)
+     m.w32(cfg + 0x44, th)
+@@ -311,6 +312,49 @@
+     r = m.call(JPEG_EXECUTE, DATA + 0x5000, msg, 0x2222, 0x3333)
+     check(r == 0x0E5EC0DE, 'Execute\'s return value not kept')
+     check(m.execute_calls == 1, 'Execute body not run exactly once')
++
++
++def check_highlight_transition(rtos, tables, ctx):
++    """A shallow notch in a bright lamp's RAW ramp should not draw a dark stripe in HDR."""
++    m = Machine(rtos, tables)
++    w, h = 640, 164
++    recipe, params, info, shot, getter = (DATA + n for n in (0x10000, 0x15000, 0x15100, 0x20000, 0x70000))
++    bayer, stride = PLANES + 0x03000000, 6304
++    for off, value in [(0x5c, params), (0x60, bayer), (0x29c, info), (0x358, bayer),
++                       (0x3bc, 2 * stride * 4210), (0x4688, shot)]:
++        m.w32(recipe + off, value)
++    m.w32(params + 0x0c, 1)
++    m.w32(info + 0x20, stride | 4210 << 16)
++    m.uc.mem_write(shot + 0xb12, struct.pack('<H', 14))
++    m.w32(shot + 0x38bf4, 16380)
++    m.uc.mem_write(getter, struct.pack('<I', 0xe12fff1e))  # bx lr
++
++    def dimensions(uc, *_):
++        uc.mem_write(uc.reg_read(UC_ARM_REG_R1), struct.pack('<H', w))
++        uc.mem_write(uc.reg_read(UC_ARM_REG_R2), struct.pack('<H', h))
++
++    m.uc.hook_add(UC_HOOK_CODE, dimensions, begin=getter, end=getter)
++    knots = [0, 18, 24, 28, 29, 30, 32, 36, 79]
++    light = np.interp(np.arange(w // 8), knots, [60, 110, 156, 185, 157, 185, 211, 250, 250])
++    row = np.repeat(np.rint(light * (16380 / 255)).astype('<u2'), 8).tobytes()
++    origin = bayer + 2 * ((58 + (4128 - h) // 2) * stride + 54 + (6192 - w) // 2)
++    for y in range(h):
++        m.uc.mem_write(origin + y * stride * 2, row)
++    m.call(m.module, ctx, 5, recipe, getter)
++    base = np.full((h, w), 224, dtype=np.uint8)
++    base[:, -96:] = 64  # A dark silhouette against the light.
++    encoded = io.BytesIO()
++    Image.fromarray(base).save(encoded, 'JPEG')
++    jpeg = encoded.getvalue()
++    run_execute(m, base, jpeg[jpeg.index(b'\xff\xdb'):], shot=shot)
++    entry = m.state() + 16
++    check(m.r32(entry) == 1, 'no gain map for the RAW lamp ramp')
++    gain = bytes(m.uc.mem_read(m.r32(entry + 16), m.r32(entry + 20)))
++    decoded = np.asarray(Image.open(io.BytesIO(gain)), dtype=int)
++    ramp = decoded[h // 8, 48:67]
++    dip = int(np.max(np.maximum.accumulate(ramp) - ramp))
++    check(dip <= 18, f'RAW highlight ramp has a {dip}-code dark stripe')
++    check(decoded[h // 8, 96] >= 250 and decoded[:, -18:].max() == 0, 'lost lamp peak or lifted dark silhouette')
+ 
+ 
+ def write_file(m, header, stream, stream_at=STREAM, segmented=False):
+@@ -518,6 +562,7 @@
+     t['diag'] = bool(struct.unpack('<I', rtos[ctx + 19 * 4:ctx + 20 * 4])[0] & 1)
+     t['counters'] = struct.unpack('<I', rtos[ctx + 21 * 4:ctx + 22 * 4])[0]
+     check(bool(t['counters']) == t['diag'], 'counters word only in diagnostic builds')
++    check_highlight_transition(rtos, t, BASE + ctx)
+     m = Machine(rtos, t)
+     m.counters = t['counters']
+     stub_range = None
+@@ -626,8 +671,9 @@
+     bad[3] = 0xDB
+     data = write_file(m, bytes(bad), stream)
+     check(plain_or_tail(data, bytes(bad) + stream, t['diag'], 2), 'odd header: the camera\'s file')
+-    data = write_file(m, header, stream[:8000] + b'\xff\xd9')
+-    check(plain_or_tail(data, header + stream[:8000] + b'\xff\xd9', t['diag'], 3), 'short stream: the camera\'s file')
++    short = stream[:32] + b'\xff\xd9'
++    data = write_file(m, header, short)
++    check(plain_or_tail(data, header + short, t['diag'], 3), 'short stream: the camera\'s file')
+     # the layout 065..073 assumed (header to APP7's end, stream from DQT): still a valid file
+     oh, os_ = split_dqt(open(photos[0], 'rb').read())
+     y0 = np.asarray(Image.open(photos[0]).convert('YCbCr'), np.uint8)[..., 0].copy()
+diff --git a/tools/gr4v121/hdrgain/gen.py b/tools/gr4v121/hdrgain/gen.py
+--- a/tools/gr4v121/hdrgain/gen.py
++++ b/tools/gr4v121/hdrgain/gen.py
+@@ -14,12 +14,13 @@
+ import sys
+ import tempfile
+ from pathlib import Path
++from elftools.elf.elffile import ELFFile
+ 
+ HERE = Path(__file__).resolve().parent
+ ROOT = HERE.parent.parent.parent
+ SRC = HERE / 'hdrgain.c'
+ OUT = ROOT / 'core' / 'src' / 'fw' / 'gr4v121' / 'aspect' / 'hdrgain-code.ts'
+-USE_ZIG = bool(os.environ.get('GRMOD_ZIG')) or not (shutil.which('clang') and shutil.which('ld.lld') and shutil.which('llvm-objcopy'))
++USE_ZIG = bool(os.environ.get('GRMOD_ZIG')) or not (shutil.which('clang') and shutil.which('ld.lld'))
+ FLAGS = ['-mcpu=cortex_a9' if USE_ZIG else '-mcpu=cortex-a9', '-marm', '-mfloat-abi=soft', '-O2',
+          '-ffreestanding', '-fno-builtin', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-nostdlib',
+          '-fropi', '-frwpi', '-fno-jump-tables', '-fno-stack-protector', '-Wall', '-Wextra', '-Werror']
+@@ -27,9 +28,9 @@
+ 
+ def tools():
+     if not USE_ZIG:
+-        return ['clang', '-target', 'armv7-none-eabi'], ['ld.lld'], ['llvm-objcopy']
++        return ['clang', '-target', 'armv7-none-eabi'], ['ld.lld']
+     z = [sys.executable, '-m', 'ziglang']
+-    return z + ['cc', '-target', 'arm-freestanding-eabi'], z + ['ld.lld'], z + ['objcopy']
++    return z + ['cc', '-target', 'arm-freestanding-eabi'], z + ['ld.lld']
+ 
+ 
+ def run(cmd):
+@@ -39,30 +40,28 @@
+     return r.stdout
+ 
+ 
+-def build(cc, ld, objcopy, tmp, origin):
++def build(cc, ld, tmp, origin):
+     obj = tmp / 'hg.o'
+     run(cc + FLAGS + ['-c', SRC, '-o', obj])
+     elf = tmp / f'hg_{origin:x}.elf'
+     run(ld + [f'-Ttext=0x{origin:x}', '--entry=hdrgain', '-o', elf, obj])
+-    out = tmp / f'hg_{origin:x}.bin'
+-    run(objcopy + ['-O', 'binary', '-j', '.text', elf, out])
+-    sections = run(['readelf', '-S', '-W', elf])
+-    for name in ('.data', '.bss', '.rodata', '.got'):
+-        if f' {name} ' in sections or f' {name}.' in sections:
+-            sys.exit(f'module has a {name} section')
+-    symbols = run(['readelf', '-s', '-W', elf])
+-    entry = [l for l in symbols.splitlines() if l.strip().endswith(' hdrgain')]
+-    if not entry or int(entry[0].split()[1], 16) != origin:
+-        sys.exit('hdrgain is not at the start of .text')
+-    return out.read_bytes(), elf
++    with elf.open('rb') as source:
++        image = ELFFile(source)
++        for section in image.iter_sections():
++            if (section.name + '.').startswith(('.data.', '.bss.', '.rodata.', '.got.')):
++                sys.exit(f'module has a {section.name} section')
++        text = image.get_section_by_name('.text')
++        if image.header['e_entry'] != origin or text['sh_addr'] != origin:
++            sys.exit('hdrgain is not at the start of .text')
++        return text.data(), elf
+ 
+ 
+ def main():
+-    cc, ld, objcopy = tools()
++    cc, ld = tools()
+     with tempfile.TemporaryDirectory() as t:
+         tmp = Path(t)
+-        a, elf = build(cc, ld, objcopy, tmp, 0x10000)
+-        b, _ = build(cc, ld, objcopy, tmp, 0x54430000)
++        a, elf = build(cc, ld, tmp, 0x10000)
++        b, _ = build(cc, ld, tmp, 0x54430000)
+         (HERE / 'build').mkdir(exist_ok=True)
+         shutil.copy(elf, HERE / 'build' / 'hdrgain.elf')
+     if a != b:
+diff --git a/tools/gr4v121/hdrgain/hdrgain.c b/tools/gr4v121/hdrgain/hdrgain.c
+--- a/tools/gr4v121/hdrgain/hdrgain.c
++++ b/tools/gr4v121/hdrgain/hdrgain.c
+@@ -1,14 +1,13 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+- * HDR gain map for the GR IV's JPEGs (GR Mod, firmware 1.20, ported from 1.11; the module is the same code). See core/src/fw/gr4v121/aspect/hdrgain.ts.
++ * HDR gain map for the GR IV HDF 1.21. Pipe1 supplies the same shot's pre-tone sensor light.
+  *
+- * Three entries, one function (hdrgain), chosen by `op`:
++ * OP_RAW samples the active Bayer window before Pipe1. OP_RAW_RELEASE drops a cancelled shot.
+  *
+  *  OP_POST (after JpegEncodeMacroProcess::Execute has encoded a picture; a = its configuration):
+  *    finds the main stream among the encoder's output descriptors (the one that starts with DQT
+  *    and whose SOF has the size of one of the configuration's pictures), takes a fingerprint of
+- *    it, makes a gain map of a quarter of the picture's size from that picture's Y plane (average
+- *    of 4 x 4 pixels through a table: how far above the highlights' start, in 0..255), encodes it
++ *    it, makes a gain map of a quarter of the picture's size from its Y plane and sensor grid, encodes it
+  *    as a greyscale baseline JPEG with the gain-map metadata, and keeps it under the fingerprint.
+  *
+  *  OP_COUNT (ExifJpegWriter::GetWriteBlockCount; a = the writer): when the writer's main stream
+@@ -45,6 +44,8 @@
+ #define OP_POST 1
+ #define OP_COUNT 2
+ #define OP_INFO 3
++#define OP_RAW 5
++#define OP_RAW_RELEASE 6
+ 
+ /* A picture as the image pipeline describes it (0x20 bytes; as in tools/gr4v121/datestamp/datestamp.c). */
+ struct picture {
+@@ -63,7 +64,7 @@
+   void *(*alloc)(u32 n);            /* 0x53909154 */
+   void (*free)(void *p);            /* 0x53909190 */
+   void *volatile *state;            /* a zero-filled word before the heap */
+-  const u8 *code;                   /* 256: average Y of 4 x 4 pixels -> gain map value */
++  const u8 *code;                   /* SDR lift, midtone calibration, then RAW-by-SDR log gains */
+   const u8 *zigzag;                 /* 64: natural index of the k-th coefficient in zigzag order */
+   const u32 *recip;                 /* 64, natural order: (2^20 + d/2) / d, d = 8 x quantiser */
+   const u16 *half;                  /* 64, natural order: d / 2 */
+@@ -89,10 +90,8 @@
+ #define NW 4                /* writers known */
+ #define SEG_MAX 1536
+ #define OUT_CAP (384u << 10)
+-#define HOLD_MAX (1024u << 10)  /* most bytes of gain maps kept at a time */
+-#define FP_OFF 1024u        /* fingerprint: FP_LEN bytes from FP_OFF of the main stream */
+ #define FP_LEN 16384u
+-#define STREAM_MIN (FP_OFF + FP_LEN + 2u)
++#define STREAM_MIN 64u
+ #define STREAM_MAX 0x08000000u
+ #define STATE_MAGIC 0x31524448u   /* 'HDR1' */
+ #define NDIAG 96
+@@ -140,18 +139,28 @@
+   u32 seq, use;
+   struct entry e[NE];
+   struct wslot w[NW];
++  const u8 *streams[NE];       /* native stream addresses for equal-fingerprint gain maps */
++  struct {
++    const void *shot;
++    struct raw_scene *scene;
++  } raw[NE];
+   u32 d[NDIAG];
+ };
+ 
+-static void post(const struct ctx *k, u32 *config);
++typedef void (*dimension_fn)(const void *, u16 *, u16 *);
++static void raw_capture(const struct ctx *k, const u8 *recipe, dimension_fn dimensions);
++static void raw_release(const struct ctx *k, const void *shot);
++static void post(const struct ctx *k, u32 *config, u32 inner);
+ static u32 count(const struct ctx *k, const u8 *self);
+ static u32 info(const struct ctx *k, const u8 *self, u32 i);
+ 
+ /* The entry (first in .text). */
+ u32 hdrgain(const struct ctx *k, u32 op, u32 a, u32 b) {
+-  if (op == OP_POST) { post(k, (u32 *)a); return 0; }
++  if (op == OP_POST) { post(k, (u32 *)a, b); return 0; }
+   if (op == OP_COUNT) return count(k, (const u8 *)a);
+   if (op == OP_INFO) return info(k, (const u8 *)a, b);
++  if (op == OP_RAW) raw_capture(k, (const u8 *)a, (dimension_fn)b);
++  if (op == OP_RAW_RELEASE) raw_release(k, (const void *)a);
+   return 0;
+ }
+ 
+@@ -204,13 +213,27 @@
+   s->lock = 0;
+ }
+ 
+-/* Fingerprint of a main stream: FNV-1a over FP_LEN bytes from FP_OFF, word by word, with the size. */
+-static u32 fingerprint(const u8 *st, u32 dims) {
+-  const u8 *p = st + FP_OFF;
+-  u32 h = 2166136261u ^ dims, i;
+-  for (i = 0; i < FP_LEN; i += 4) {
+-    u32 w = (u32)p[i] | (u32)p[i + 1] << 8 | (u32)p[i + 2] << 16 | (u32)p[i + 3] << 24;
+-    h = (h ^ w) * 16777619u;
++/* A repeated film border can fill the first 16 KiB. Sample the image interior as well. */
++static u32 fingerprint(const struct ctx *k, const u8 *st, u32 len, u32 dims) {
++#ifndef HDR_FILM_CANVAS
++  if (len >= 1024u + FP_LEN + 2u) {
++    const u8 *p = st + 1024;
++    u32 h = 2166136261u ^ dims;
++    flush(k, p, FP_LEN);
++    for (u32 i = 0; i < FP_LEN; i += 4) {
++      u32 w = (u32)p[i] | (u32)p[i + 1] << 8 | (u32)p[i + 2] << 16 | (u32)p[i + 3] << 24;
++      h = (h ^ w) * 16777619u;
++    }
++    return h;
++  }
++#endif
++  u32 h = (2166136261u ^ dims) * 16777619u ^ len;
++  u32 windows = len <= FP_LEN ? 1 : 4;
++  u32 size = windows == 1 ? len : FP_LEN / 4;
++  for (u32 i = 0; i < windows; i++) {
++    const u8 *p = st + (windows == 1 ? 0 : (len - size) * i / 3);
++    flush(k, p, size);
++    for (u32 j = 0; j < size; j++) h = (h ^ p[j]) * 16777619u;
+   }
+   return h;
+ }
+@@ -252,7 +275,8 @@
+ /* The state; `create`: 1 the encode step, 2 the block count (diagnostic builds). Diagnostic builds
+  * also take the word over when it holds something that is not a state (it is ours alone). */
+ static struct state *get_state(const struct ctx *k, int create) {
+-  struct state *s = (struct state *)*k->state;
++  void *observed = __atomic_load_n(k->state, __ATOMIC_ACQUIRE);
++  struct state *s = (struct state *)observed;
+   u32 raw = (u32)s;
+   if (s) {
+     if (ram(s) && !((u32)s & 3u) && s->magic == STATE_MAGIC) return s;
+@@ -266,8 +290,155 @@
+   s->d[D_STATE_RAW] = raw;
+   s->d[D_STATE_BY] = (u32)create;
+   s->d[D_STATE_AT] = (u32)s;
+-  *k->state = s;
+-  return s;
++  if (__atomic_compare_exchange_n(k->state, &observed, s, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return s;
++  k->free(s);
++  s = (struct state *)observed;
++  return ram(s) && !((u32)s & 3u) && s->magic == STATE_MAGIC ? s : 0;
++}
++
++/* Cortex-A9 has no integer divide. Used for sensor normalisation, scale factors and sparse metering only. */
++static u32 quotient(u32 n, u32 d) {
++  if (n < d) return 0;
++  u32 shift = (u32)(__builtin_clz(d) - __builtin_clz(n));
++  u32 bit = 1u << shift, q = 0;
++  for (d <<= shift; bit; d >>= 1, bit >>= 1) {
++    if (n >= d) { n -= d; q |= bit; }
++  }
++  return q;
++}
++
++/* GR IV HDF 1.21 Pipe1 input. pixels are linear intensities on the active
++ * photograph, one sample per 8x8 source pixels. Row 0 is the sensor top. */
++struct raw_scene {
++  u32 w, h, cols, rows;
++  u8 pixels[];
++};
++
++struct raw_channel {
++  u32 black, scale, weight;
++};
++
++static u32 raw_component(const u16 *a, const u16 *b, u32 dx, const struct raw_channel *c) {
++  u32 code = ((u32)a[0] + a[dx] + b[0] + b[dx] + 2) >> 2;
++  if (code <= c->black) return 0;
++  u32 v = ((code - c->black) * c->scale + 32768) >> 16;
++  return v < 255 ? v : 255;
++}
++
++/* dimensions returns the largest on-sensor JPEG window for this focal length
++ * and aspect. The stored JPEG may be a downsample of the same window. */
++static struct raw_scene *sample_raw(const struct ctx *k, const u8 *recipe,
++                                    dimension_fn dimensions,
++                                    const void **shot_out) {
++  *shot_out = 0;
++  if (!ram(recipe)) return 0;
++  const u8 *shot = *(const u8 *const *)(recipe + 0x4688);
++  if (!ram(shot)) return 0;
++  *shot_out = shot;
++  const u8 *parameters = *(const u8 *const *)(recipe + 0x5c);
++  const u8 *info = *(const u8 *const *)(recipe + 0x29c);
++  if (!ram(parameters) || !parameters[0x0c] || !ram(info) ||
++      shot[0xb11] || shot[0xb10] || *(const u16 *)(shot + 0xb12) != 14) return 0;
++  u32 stride = *(const u16 *)(info + 0x20);
++  if (stride != 6304 || *(const u16 *)(info + 0x22) != 4210) return 0;
++  u32 base = *(const u32 *)(recipe + 0x358), bytes = *(const u32 *)(recipe + 0x3bc);
++  u32 raw = *(const u32 *)(recipe + 0x60);
++  if (base < 0x40000000u || base >= 0xe0000000u || raw < base || (raw & 1u) || bytes > 0xe0000000u - base ||
++      raw - base > bytes || 2u * stride * 4210u > bytes - (raw - base)) return 0;
++  u16 width = 0, height = 0;
++  dimensions(shot, &width, &height);
++  if (width < 4 || height < 4 || width > 6192 || height > 4128 || ((width | height) & 3u)) return 0;
++
++  struct raw_channel channel[4];
++  u32 black_sum = 0;
++  for (u32 i = 0; i < 4; ++i) {
++    channel[i].black = *(const u32 *)(shot + 0x38be4 + 4 * i);
++    if (channel[i].black >= 16383) return 0;
++    black_sum += channel[i].black;
++  }
++  /* Before Pipe1 the final SI WhiteLevel may still be unset. This is the
++   * 14-bit sensor's measured white-code relation used by handnight. */
++  u32 white = *(const u32 *)(shot + 0x38bf4);
++  u32 black = (black_sum + 2) >> 2;
++  if (white <= black + 256 || white > 16383) white = black < 16380 ? 16380 - black : 0;
++  const u16 *wb = (const u16 *)(shot + 0x2ebe8);
++  u32 green = ((u32)wb[1] + wb[2] + 1) >> 1;
++  for (u32 i = 0; i < 4; ++i) {
++    if (white <= channel[i].black + 256) return 0;
++    u32 span = white - channel[i].black;
++    channel[i].scale = quotient((255u << 16) + (span >> 1), span);
++    u32 gain = green && wb[i] ? quotient((u32)wb[i] << 10, green) : 1024;
++    if (gain > 16384) gain = 16384;
++    u32 weight = i == 0 ? 54 : i == 3 ? 18 : 92;
++    channel[i].weight = weight * gain;
++  }
++
++  u32 cols = (width + 7u) >> 3, rows = (height + 7u) >> 3;
++  struct raw_scene *scene = k->alloc(sizeof(*scene) + cols * rows);
++  if (!scene) return 0;
++  scene->w = width; scene->h = height; scene->cols = cols; scene->rows = rows;
++  /* ActiveArea (26,34) + default crop (28,24), all in sensor coordinates. */
++  u32 x0 = 54u + ((6192u - width) >> 1), y0 = 58u + ((4128u - height) >> 1);
++  const u16 *origin = (const u16 *)raw + y0 * stride + x0;
++  u8 *out = scene->pixels;
++  for (u32 y = 0; y < height; y += 8) {
++    u32 first = height - y >= 8 ? 2 : 0, last = height - y >= 8 ? 6 : 2;
++    const u16 *a = origin + (y + first) * stride, *b = origin + (y + last) * stride;
++    /* PIX_CORR may dirty cache lines and the ISP writes the raw plane by DMA. */
++    flush(k, a, 2u * (stride + width));
++    flush(k, b, 2u * (stride + width));
++    for (u32 x = 0; x < width; x += 8) {
++      u32 left = x + (width - x >= 8 ? 2 : 0), dx = width - x >= 8 ? 4 : 2;
++      const u16 *p = a + left, *q = b + left;
++      u32 r = raw_component(p, q, dx, &channel[0]);
++      u32 g1 = raw_component(p + 1, q + 1, dx, &channel[1]);
++      u32 g2 = raw_component(p + stride, q + stride, dx, &channel[2]);
++      u32 blue = raw_component(p + stride + 1, q + stride + 1, dx, &channel[3]);
++      u32 y_linear = (r * channel[0].weight + g1 * channel[1].weight +
++                      g2 * channel[2].weight + blue * channel[3].weight + (1u << 17)) >> 18;
++      /* A narrow-band light can saturate one photosite color while its
++       * luminance is modest. Preserve that measured highlight too. */
++      u32 peak = r > blue ? r : blue;
++      u32 g = (g1 + g2 + 1) >> 1;
++      if (g > peak) peak = g;
++      if (peak > y_linear) y_linear = peak;
++      *out++ = y_linear < 255 ? (u8)y_linear : 255;
++    }
++  }
++  return scene;
++}
++
++/* Only the reduced grid survives Pipe1. Different in-flight shots never borrow each other's grid. */
++static struct raw_scene *exchange_raw(struct state *s, const void *shot, struct raw_scene *scene) {
++  if (!shot || !lock(s)) return scene;
++  unsigned slot = NE;
++  for (unsigned i = 0; i < NE; i++) {
++    if (s->raw[i].shot == shot) { slot = i; break; }
++    if (!s->raw[i].shot && slot == NE) slot = i;
++  }
++  if (slot < NE) {
++    struct raw_scene *old = s->raw[slot].scene;
++    s->raw[slot].shot = scene ? shot : 0;
++    s->raw[slot].scene = scene;
++    scene = old;
++  }
++  unlock(s);
++  return scene;
++}
++
++static void raw_capture(const struct ctx *k, const u8 *recipe, dimension_fn dimensions) {
++  struct state *s = get_state(k, 1);
++  if (!s) return;
++  const void *shot = 0;
++  struct raw_scene *scene = sample_raw(k, recipe, dimensions, &shot);
++  struct raw_scene *old = exchange_raw(s, shot, scene);
++  if (old) k->free(old);
++}
++
++static void raw_release(const struct ctx *k, const void *shot) {
++  struct state *s = get_state(k, 0);
++  struct raw_scene *scene = s ? exchange_raw(s, shot, 0) : 0;
++  if (scene) k->free(scene);
+ }
+ 
+ /* ---------------------------------------------------------------- JPEG encoder (greyscale, baseline) */
+@@ -277,15 +448,23 @@
+   u32 pos, cap;
+   u32 acc, n;
+   int over;
++  const struct ctx *context;
++  u8 **storage;
+ };
+ 
+ static void emit_byte(struct bits *b, u32 v) {
+-  if (b->pos + 1 >= b->cap) { b->over = 1; return; }
++  if (b->pos + 2 >= b->cap) {
++    if (b->over) return;
++    u32 capacity = 2 * (b->cap + 2);
++    u8 *grown = (u8 *)b->context->alloc(capacity);
++    if (!grown) { b->over = 1; return; }
++    copy(grown, b->out, b->pos);
++    b->context->free(b->out);
++    *b->storage = b->out = grown;
++    b->cap = capacity - 2;
++  }
+   b->out[b->pos++] = (u8)v;
+-  if (v == 0xff) {
+-    if (b->pos + 1 >= b->cap) { b->over = 1; return; }
+-    b->out[b->pos++] = 0;
+-  }
++  if (v == 0xff) b->out[b->pos++] = 0;
+ }
+ 
+ static void put_bits(struct bits *b, u32 code, u32 len) {
+@@ -405,11 +584,99 @@
+   if (run) put_bits(b, k->ac[0] & 0xffffu, k->ac[0] >> 16);
+ }
+ 
+-/* One row of the gain map: the average Y of each 4 x 4 block (edges repeated) through the table. */
+-static void map_row(const struct ctx *k, const struct picture *p, u32 gy, u8 *row, u32 gw, int aligned) {
++struct gain_view {
++  const struct raw_scene *scene;
++  u32 left, top, dx, dy, scale;
++  u32 first_x, last_x, first_y, last_y;
++};
++
++/* Coordinates are pixel centres relative to this shot's photographic window, in Q16. */
++static u32 grid_coord(s32 pixel, u32 step, u32 count) {
++  s32 q = pixel * (s32)step - 32768;
++  u32 max = (count - 1) << 8;
++  if (q <= 0) return 0;
++  u32 v = (u32)q >> 8;
++  return v < max ? v : max;
++}
++
++static u32 linear_sample(const struct raw_scene *s, u32 qx, u32 qy) {
++  u32 x = qx >> 8, y = qy >> 8, fx = qx & 255, fy = qy & 255;
++  const u8 *a = s->pixels + y * s->cols + x;
++  const u8 *b = y + 1 < s->rows ? a + s->cols : a;
++  u32 next = x + 1 < s->cols;
++  u32 top = a[0] * (256 - fx) + a[next] * fx;
++  u32 bottom = b[0] * (256 - fx) + b[next] * fx;
++  return (top * (256 - fy) + bottom * fy + 32768) >> 16;
++}
++
++/* Estimate the linear exposure of diffuse white from this photo's neutral midtones.
++ * Meter inside the window only. A scene without enough midtones uses the nominal HDR peak. */
++static u32 meter(const struct ctx *k, const struct picture *p, const struct gain_view *v, u32 w, u32 h) {
++  u32 bins[64], samples = 0;
++  zero(bins, 64);
++  for (u32 j = 0; j < 24; j++) {
++    u32 y = (2 * j + 1) * h / 48;
++    u32 qy = grid_coord(y, v->dy, v->scene->rows);
++    for (u32 i = 0; i < 32; i++) {
++      u32 x = (2 * i + 1) * w / 64;
++      u32 pos = (v->top + y) * p->stride + v->left + x;
++      const u8 *chroma = p->c + (pos & ~1u);
++      flush(k, p->y + pos, 1);
++      flush(k, chroma, 2);
++      u32 base = p->y[pos];
++      if (base < 89 || base > 170 || chroma[0] < 104 || chroma[0] > 152 ||
++          chroma[1] < 104 || chroma[1] > 152) continue;
++      u32 raw = linear_sample(v->scene, grid_coord(x, v->dx, v->scene->cols), qy);
++      if (raw < 4 || raw >= 250) continue;
++      u32 bin = quotient(k->code[256 + base] * 16u + raw / 2, raw);
++      bins[bin < 64 ? bin : 63]++;
++      samples++;
++    }
++  }
++  if (samples < 8) return 256;
++  u32 sum = 0;
++  for (u32 i = 0; i < 64; i++) {
++    sum += bins[i];
++    if (sum * 2 >= samples) return (i ? i : 1) * 16;
++  }
++  return 256;
++}
++
++static struct gain_view gain_window(const struct ctx *k, const struct picture *p, u32 inner, const struct raw_scene *scene) {
++  u32 w = inner & 65535u, h = inner >> 16;
++  struct gain_view v;
++  v.scene = scene;
++  v.first_x = v.first_y = v.left = v.top = v.dx = v.dy = 0;
++  v.last_x = (p->width + 3u) / 4; v.last_y = (p->height + 3u) / 4;
++  v.scale = 256;
++  if (w && h && w < p->width && h < p->height) {
++    v.left = (p->width - w) / 2; v.top = (p->height - h) / 2;
++    /* Keep complete zero DC/AC blocks plus a gain texel of bilinear support at every film edge. */
++    v.first_x = (v.left + 4 + 31) / 32 * 8; v.first_y = (v.top + 4 + 31) / 32 * 8;
++    v.last_x = (v.left + w - 4) / 32 * 8; v.last_y = (v.top + h - 4) / 32 * 8;
++  } else { w = p->width; h = p->height; }
++  if (scene) {
++    v.dx = quotient(scene->w << 13, w);
++    v.dy = quotient(scene->h << 13, h);
++    v.scale = meter(k, p, &v, w, h);
++  }
++  return v;
++}
++
++struct gain_sample { u8 gain, luma; };
++
++/* Three JPEG strips cover the current eight rows and eight guide rows on either side. */
++#define GAIN_ROWS 24u
++
++static void map_row(const struct ctx *k, const struct picture *p, const struct gain_view *v,
++                    u32 gy, u8 *row, u32 gw, int aligned, struct gain_sample *samples) {
+   u32 W = p->width, H = p->height, S = p->stride, x, r;
+-  const u8 *r0, *r1, *r2, *r3, *code = k->code;
++  const u8 *r0, *r1, *r2, *r3;
+   const u8 *rows[4];
++  if (gy < v->first_y || gy >= v->last_y || v->first_x >= v->last_x) {
++    for (x = 0; x < gw; x++) row[x] = 0;
++    return;
++  }
+   for (r = 0; r < 4; r++) {
+     u32 y = gy * 4 + r;
+     if (y >= H) y = H - 1;
+@@ -425,7 +692,7 @@
+       u32 a = q0[x], b = q1[x], c = q2[x], d = q3[x], acc;
+       acc = (a & 0x00ff00ffu) + ((a >> 8) & 0x00ff00ffu) + (b & 0x00ff00ffu) + ((b >> 8) & 0x00ff00ffu)
+           + (c & 0x00ff00ffu) + ((c >> 8) & 0x00ff00ffu) + (d & 0x00ff00ffu) + ((d >> 8) & 0x00ff00ffu);
+-      row[x] = code[((acc & 0xffffu) + (acc >> 16) + 8) >> 4];
++      row[x] = (u8)(((acc & 0xffffu) + (acc >> 16) + 8) >> 4);
+     }
+   }
+   for (; x < gw; x++) {
+@@ -436,32 +703,101 @@
+         if (xx >= W) xx = W - 1;
+         sum += rows[r][xx];
+       }
+-    row[x] = code[(sum + 8) >> 4];
++    row[x] = (u8)((sum + 8) >> 4);
++  }
++  for (x = 0; x < v->first_x; x++) row[x] = 0;
++  if (samples) {
++    const struct raw_scene *s = v->scene;
++    u32 qy = grid_coord(gy * 4 + 2 - v->top, v->dy, s->rows);
++    for (; x < v->last_x; x++) {
++      u32 qx = grid_coord(x * 4 + 2 - v->left, v->dx, s->cols);
++      u32 raw = (linear_sample(s, qx, qy) * v->scale + 128) >> 8;
++      samples[x].luma = row[x];
++      samples[x].gain = k->code[512 + (raw < 255 ? raw : 255) * 256 + row[x]];
++    }
++  } else {
++    for (; x < v->last_x; x++) row[x] = k->code[row[x]];
++  }
++  for (; x < gw; x++) row[x] = 0;
++}
++
++/* Only mix log gains of similar developed tones. A wall/stand edge can be sharp even
++ * when the light on either side needs a smooth shoulder. */
++static s32 gain_delta(struct gain_sample center, struct gain_sample other) {
++  u32 difference = center.luma > other.luma ? center.luma - other.luma : other.luma - center.luma;
++  u32 weight = difference <= 8 ? 16 : difference < 24 ? 24 - difference : 0;
++  return ((s32)other.gain - center.gain) * (s32)weight;
++}
++
++static void smooth_gain_row(const struct gain_sample *ring, u32 gw, u32 y,
++                            const struct gain_view *v, u8 *out) {
++  for (u32 x = 0; x < gw; x++) out[x] = 0;
++  if (y < v->first_y || y >= v->last_y || v->first_x >= v->last_x) return;
++  const struct gain_sample *line = ring + (y % GAIN_ROWS) * gw;
++  const struct gain_sample *above[3], *below[3];
++  for (u32 i = 0; i < 3; i++) {
++    u32 d = 2 + 3 * i;
++    u32 up = y - v->first_y < d ? v->first_y : y - d;
++    u32 down = y + d < v->last_y ? y + d : v->last_y - 1;
++    above[i] = ring + (up % GAIN_ROWS) * gw;
++    below[i] = ring + (down % GAIN_ROWS) * gw;
++  }
++  for (u32 x = v->first_x; x < v->last_x; x++) {
++    struct gain_sample center = line[x];
++    if (!center.gain) continue;
++    s32 sum = 0;
++    for (u32 i = 0; i < 3; i++) {
++      u32 d = 2 + 3 * i;
++      u32 left = x - v->first_x < d ? v->first_x : x - d;
++      u32 right = x + d < v->last_x ? x + d : v->last_x - 1;
++      s32 delta = gain_delta(center, line[left]) + gain_delta(center, line[right])
++                + gain_delta(center, above[i][x]) + gain_delta(center, below[i][x]);
++      sum += delta * (i == 1 ? 3 : 2);
++    }
++    /* Preserve small specular lights and ease into neutral without lifting unlit pixels. */
++    s32 limit = center.gain < 48 ? center.gain : 48;
++    s32 correction = (sum + 256) >> 9;  /* guide / 16, spatial weights / 32 */
++    if (correction < -limit) correction = -limit;
++    if (correction > limit) correction = limit;
++    out[x] = (u8)(center.gain + correction);
+   }
+ }
+ 
+ /* The gain map as a JPEG into out (cap bytes): its length, 0 when it did not fit or memory ran out. */
+-static u32 encode(const struct ctx *k, const struct picture *p, u8 *out, u32 cap) {
++static u32 encode(const struct ctx *k, const struct picture *p, const struct gain_view *view, u8 **storage, u32 cap) {
++  u8 *out = *storage;
+   u32 W = p->width, H = p->height, gw = (W + 3) >> 2, gh = (H + 3) >> 2, bw = (gw + 7) & ~7u, gy, x, r;
+   int aligned = (((u32)p->y | p->stride) & 3u) == 0;
+   struct bits b;
++  b.context = k;
++  b.storage = storage;
+   s32 prev = 0;
+   u8 *strip;
+   if (k->gm_head_len + 16 > cap) return 0;
+-  strip = (u8 *)k->alloc(bw * 8 + 8);
++  u32 ring_bytes = view->scene ? gw * GAIN_ROWS * sizeof(struct gain_sample) : 0;
++  strip = (u8 *)k->alloc(bw * 8 + ring_bytes + 8);
+   if (!strip) return 0;
++  struct gain_sample *ring = ring_bytes ? (struct gain_sample *)(strip + bw * 8) : 0;
+   copy(out, k->gm_head, k->gm_head_len);
+   put16(out + k->gm_sof, gh);
+   put16(out + k->gm_sof + 2, gw);
+   b.out = out; b.pos = k->gm_head_len; b.cap = cap - 2; b.acc = 0; b.n = 0; b.over = 0;
++  u32 mapped = 0;
+   for (gy = 0; gy < gh && !b.over; gy += 8) {
+-    u32 y0 = gy * 4, y1 = (gy + 8) * 4;
+-    if (y1 > H) y1 = H;
+-    flush(k, p->y + y0 * p->stride, (y1 - y0) * p->stride);
++    u32 end = gy + (ring ? 16 : 8);
++    for (; mapped < end && mapped < gh; mapped++) {
++      if ((mapped & 7u) == 0) {
++        u32 y0 = mapped * 4, y1 = (mapped + 8) * 4;
++        if (y1 > H) y1 = H;
++        flush(k, p->y + y0 * p->stride, (y1 - y0) * p->stride);
++      }
++      map_row(k, p, view, mapped, ring ? strip : strip + (mapped & 7u) * bw, gw, aligned,
++              ring ? ring + (mapped % GAIN_ROWS) * gw : 0);
++    }
+     for (r = 0; r < 8; r++) {
+       u8 *row = strip + r * bw;
+-      if (gy + r < gh) map_row(k, p, gy + r, row, gw, aligned);
+-      else copy(row, strip + (r - 1) * bw, gw);
++      if (gy + r >= gh) copy(row, strip + (r - 1) * bw, gw);
++      else if (ring) smooth_gain_row(ring, gw, gy + r, view, row);
+       for (x = gw; x < bw; x++) row[x] = row[gw - 1];
+     }
+     for (x = 0; x < bw; x += 8) block(k, &b, strip + x, bw, &prev);
+@@ -469,6 +805,8 @@
+   k->free(strip);
+   if (b.over) return 0;
+   flush_bits(&b);
++  out = b.out;
++  cap = b.cap + 2;
+   if (b.over || b.pos + 2 > cap) return 0;
+   out[b.pos++] = 0xff;
+   out[b.pos++] = 0xd9;
+@@ -477,12 +815,11 @@
+ 
+ /* ---------------------------------------------------------------- after the encoder */
+ 
+-static void post(const struct ctx *k, u32 *config) {
++static void post(const struct ctx *k, u32 *config, u32 inner) {
+   struct state *s = get_state(k, 1);
+   struct picture *p = 0;
+   u8 *st = 0, *out, *gm, *old = 0;
+-  u32 slen = 0, dims = 0, fp, n, i, nv = 0;
+-  u8 *victims[NE];
++  u32 slen = 0, dims = 0, fp, n, i;
+   struct entry *e = 0;
+   if (!s) return;
+   s->d[D_POST_CALLS]++;
+@@ -501,7 +838,8 @@
+     for (i = 0; i < ng; i++) k->free(gone[i]);
+   }
+   if (!ram(config) || ((u32)config & 3u)) { s->d[D_POST_REASON] = 2; return; }
+-  for (i = 0; i < 10; i++) s->d[D_CFG + i] = config[(0x38 >> 2) + i];
++  /* The submitted config ends after its four output descriptors at 0x58. */
++  for (i = 0; i < 9; i++) s->d[D_CFG + i] = config[(0x38 >> 2) + i];
+   for (i = 0; i < 4; i++) {
+     const u32 *d = (const u32 *)config[((0x5450584cu >> (8 * i)) & 0xffu) >> 2];
+     u8 *a;
+@@ -515,8 +853,9 @@
+     s->d[D_CAND + 3 * i + 1] = (u32)a;
+     s->d[D_CAND + 3 * i + 2] = len;
+     if (st || !ram(a) || !ram(a + len) || len < STREAM_MIN || len > STREAM_MAX) continue;
+-    flush(k, a, 1024);
+-    dd = stream_dims(a, 1024);
++    u32 head = len < 1024 ? len : 1024;
++    flush(k, a, head);
++    dd = stream_dims(a, head);
+     if (!dd) continue;
+     st = a; slen = len; dims = dd;
+   }
+@@ -530,35 +869,41 @@
+     if ((q->width | (u32)q->height << 16) == dims) { p = q; break; }
+   }
+   if (!p) { s->d[D_POST_REASON] = 4; return; }
+-  flush(k, st + FP_OFF, FP_LEN);
+-  fp = fingerprint(st, dims);
+-  flush(k, st + FP_OFF, FP_LEN);
++  fp = fingerprint(k, st, slen, dims);
+   s->d[D_POST_FP] = fp;
+   out = (u8 *)k->alloc(OUT_CAP);
+   if (!out) { s->d[D_POST_REASON] = 6; return; }
+-  n = encode(k, p, out, OUT_CAP);
++  struct raw_scene *scene = exchange_raw(s, (void *)config[0x34 / 4], 0);
++  struct gain_view view = gain_window(k, p, inner, scene);
++  n = encode(k, p, &view, &out, OUT_CAP);
++  if (scene) k->free(scene);
+   if (!n) { k->free(out); s->d[D_POST_REASON] = 7; return; }
+   gm = (u8 *)k->alloc(n + 4);
+-  if (!gm) { k->free(out); s->d[D_POST_REASON] = 8; return; }
+-  copy(gm, out, n);
+-  k->free(out);
++  if (gm) {
++    copy(gm, out, n);
++    k->free(out);
++  } else {
++    gm = out;
++  }
+   if (!lock(s)) { k->free(gm); s->d[D_POST_REASON] = 9; return; }
+-  /* Keep at most HOLD_MAX bytes: give up the oldest gain maps no writer uses. */
+-  {
+-    u32 held = n;
+-    for (i = 0; i < NE; i++) if (s->e[i].used) held += s->e[i].gm_len;
+-    while (held > HOLD_MAX) {
+-      struct entry *c = 0;
+-      for (i = 0; i < NE; i++) {
+-        struct entry *x = &s->e[i];
+-        if (x->used && !x->pins && (!c || x->seq < c->seq)) c = x;
+-      }
+-      if (!c) break;
+-      held -= c->gm_len;
+-      victims[nv++] = c->gm;
+-      c->used = 0; c->gm = 0; c->done = 0;
+-    }
+-  }
++#ifndef HDR_FILM_CANVAS
++  /* Retain the original standalone writer's 1 MiB budget for older, unpinned maps. */
++  u8 *victims[NE];
++  u32 held = n, nv = 0;
++  for (i = 0; i < NE; i++) if (s->e[i].used) held += s->e[i].gm_len;
++  while (held > 1024u * 1024u) {
++    struct entry *oldest = 0;
++    for (i = 0; i < NE; i++) {
++      struct entry *c = &s->e[i];
++      if (c->used && !c->pins && (!oldest || oldest->seq > c->seq)) oldest = c;
++    }
++    if (!oldest) break;
++    held -= oldest->gm_len;
++    victims[nv++] = oldest->gm;
++    oldest->used = 0;
++  }
++#endif
++  /* Pending gain maps are bounded by the number of in-flight photos. */
+   for (i = 0; i < NE; i++) if (!s->e[i].used) { e = &s->e[i]; break; }
+   if (!e) {
+     for (i = 0; i < NE; i++) {
+@@ -572,6 +917,7 @@
+     e->seq = ++s->seq;
+     e->fp = fp;
+     e->dims = dims;
++    s->streams[e - s->e] = st;
+     e->gm = gm;
+     e->gm_len = n;
+     e->pins = 0;
+@@ -579,7 +925,9 @@
+     e->used = 1;
+   }
+   unlock(s);
++#ifndef HDR_FILM_CANVAS
+   for (i = 0; i < nv; i++) k->free(victims[i]);
++#endif
+   if (!e) { k->free(gm); s->d[D_POST_REASON] = 10; return; }
+   if (old) k->free(old);
+   s->d[D_POST_GMLEN] = n;
+@@ -722,10 +1070,11 @@
+   if (b[0] != 0 || b[3] != H || !ram(hdr) || !ram(A) || !ram(A + M) || H < 64 || H > 0x20000u) reason = 1;
+   else if (M < STREAM_MIN || M > STREAM_MAX) reason = 3;
+   else {
+-    flush(k, A, 1024);
++    u32 head = M < 1024 ? M : 1024;
++    flush(k, A, head);
+     i = header_ok(hdr, H, A);
+     if (!i) reason = 2;
+-    else if (!(dims = stream_dims(A, 1024))) reason = 3;
++    else if (!(dims = stream_dims(A, head))) reason = 3;
+     else p = i == 2 ? 2 : 0;
+   }
+   if (reason) {
+@@ -745,8 +1094,7 @@
+     }
+     return tail(k, s, self, b);
+   }
+-  fp = fingerprint(A, dims);
+-  flush(k, A + FP_OFF, FP_LEN);
++  fp = fingerprint(k, A, M, dims);
+   s->d[D_W_FP] = fp; s->d[D_W_DIMS] = dims; s->d[D_W_M] = M;
+   if (!lock(s)) {
+     s->d[D_W_REASON] = 6;
+@@ -759,10 +1107,17 @@
+     w->self = self;
+   }
+   w->use = ++s->use;
++  unsigned matches = 0;
++  struct entry *exact = 0;
+   for (i = 0; i < NE; i++) {
+     struct entry *c = &s->e[i];
+-    if (c->used && c->fp == fp && c->dims == dims && (!e || c->seq > e->seq)) e = c;
+-  }
++    if (!c->used || c->fp != fp || c->dims != dims) continue;
++    e = c;
++    matches++;
++    if (s->streams[i] == A && (!exact || exact->seq < c->seq)) exact = c;
++  }
++  /* Two identical primary JPEGs can carry different RAW highlights. A copied stream must match uniquely. */
++  if (exact || matches != 1) e = exact;
+   if (w->e != e) {
+     if (w->e) { if (w->e->pins) w->e->pins--; w->e->done = 1; }
+     if (e) e->pins++;
 diff --git a/tools/gr4v121/shade/draw_check.py b/tools/gr4v121/shade/draw_check.py
 --- a/tools/gr4v121/shade/draw_check.py
 +++ b/tools/gr4v121/shade/draw_check.py

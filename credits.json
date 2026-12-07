@@ -38,6 +38,8 @@
         { "name": "DoYitNow/gr-custom-tool", "url": "https://github.com/DoYitNow/gr-custom-tool" },
         { "name": "DPReview", "note": { "zh": "样张", "en": "Sample picture" } },
         { "name": "Wuitt · 小陳foto · 风览", "url": "https://www.wuitt.com/zh/cover", "note": { "zh": "胶卷列表的方形封面", "en": "Square film covers in the film picker" } },
+        { "name": "Film Packaging Archive", "url": "https://fp-archive.com/", "note": { "zh": "机内胶卷封面使用的原包装扫描", "en": "Original film box scans used in the camera film picker" } },
+        { "name": "FUJIFILM", "url": "https://asset.fujifilm.com/www/ca/files/2020-03/226db49cde8b549d243c6498a80479cc/Velvia100_Brochure_Final.pdf#page=1", "note": { "zh": "Velvia 100 的 120 胶卷正面标识", "en": "Velvia 100 film label for 120 roll film" } },
         { "name": "Barlow Condensed", "note": { "zh": "图标字体", "en": "Icon font" } }
       ]
     }

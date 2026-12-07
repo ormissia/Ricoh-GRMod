@@ -5,6 +5,7 @@
 #include <string.h>
 
 /* Reuse the existing HDR writer when the camera's gain-map switch is enabled. */
+#define HDR_FILM_CANVAS 1
 #include "../../hdrgain/hdrgain.c"
 
 typedef struct {
@@ -76,7 +77,7 @@ static Gr135ProductionState *production_state(const Gr135CaptureContext *k, int 
 
 static unsigned selected_stock(const Gr135CaptureContext *k) {
     unsigned menu = k->selection();
-    if (!menu || (k->hdr_switch && !(*k->hdr_switch & 1)) || k->current[0x46f] || k->current[0x47a] ||
+    if (!menu || k->current[0x46f] || k->current[0x47a] ||
         k->model_number(k->spec_model(k->app())) != 1)
         return 0;
     if (k->frame_look) {
@@ -148,7 +149,8 @@ __attribute__((section(".text.film_entry"))) uint32_t gr135_writer(const Gr135Ca
         return gr135_capture_budget(&state->bridge, &k->budget, (void *)a, menu, k->stocks[menu & 1]);
     }
     Gr135ProductionState *state =
-        production_state(k, op == OP_REVIEW_FRAME || op == OP_POST || (op == OP_COUNT && (k->hdr.flags & FLAG_DIAG)));
+        production_state(k, op == OP_REVIEW_FRAME || op == OP_POST || op == OP_RAW ||
+                              (op == OP_COUNT && (k->hdr.flags & FLAG_DIAG)));
     Gr135Bridge *bridge = state ? &state->bridge : NULL;
     const ReviewCall *review = (const ReviewCall *)a;
     switch (op) {
@@ -165,7 +167,8 @@ __attribute__((section(".text.film_entry"))) uint32_t gr135_writer(const Gr135Ca
     case OP_RELEASE:
         if (bridge)
             gr135_capture_release(bridge, (const void *)a);
-        return 0;
+        op = OP_RAW_RELEASE;
+        break;
     case OP_REVIEW_FRAME:
         return gr135_review_frame(state ? &state->first_frame : NULL, review->self, review->second,
                                   (void *)review->third, review->fourth, review->fifth);
@@ -175,12 +178,19 @@ __attribute__((section(".text.film_entry"))) uint32_t gr135_writer(const Gr135Ca
     case OP_REVIEW_FILE_LAYER:
         return gr135_review_file_layer(state ? &state->first_frame : NULL, review->self, review->second,
                                        review->third, (void *)review->fourth, review->fifth);
-    default:
-        if (state && k->hdr_switch && (op == OP_POST || op == OP_COUNT || op == OP_INFO)) {
-            struct ctx gain = k->hdr;
-            gain.state = &state->gain;
-            return hdrgain(&gain, op, a, b);
+    case OP_POST: {
+        const Gr135JpegConfig *cfg = (const Gr135JpegConfig *)a;
+        Gr135CaptureOwner *owner = bridge ? gr135_capture_owner(bridge, cfg) : NULL;
+        b = 0;
+        if (owner && cfg->pictures[0] && cfg->pictures[0]->width == owner->plan.width &&
+            cfg->pictures[0]->height == owner->plan.height) {
+            b = owner->plan.source_width | (uint32_t)owner->plan.source_height << 16;
         }
-        return op == OP_COUNT ? 2 : 0;
+        break;
     }
+    }
+    if (!state || !k->hdr_switch) return op == OP_COUNT ? 2 : 0;
+    struct ctx gain = k->hdr;
+    gain.state = &state->gain;
+    return hdrgain(&gain, op, a, b);
 }

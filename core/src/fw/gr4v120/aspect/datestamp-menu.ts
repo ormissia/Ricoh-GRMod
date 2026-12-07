@@ -366,7 +366,7 @@ function installIcons(patch: Patch, iconbin: Uint8Array): Uint8Array {
 // Shared with other camera-menu additions (`shutdown.ts`)
 
 export { FACTORY as CONTROLLER_FACTORY, D_RANGE_ID as SUBMENU_CONTROLLER_ID, HORIZON_ID as LIST_CONTROLLER_ID };
-export { SUB_SET_ICON, LIST_SET_ITEM, SUB_RECORD, TOP_SET_TITLE, ICON_OFF, ICON_ON, TEXT_OFF, TEXT_ON };
+export { SUB_SET_ICON, LIST_SET_ITEM, SUB_RECORD, TOP_SET_TITLE, TOP_SET_TWO_ICONS, ICON_OFF, ICON_ON, TEXT_OFF, TEXT_ON };
 
 /** Where the list table (SelectMenuController records, 0x4c bytes) is now: the official one or its latest copy. */
 export function listTable(patch: Patch): number {

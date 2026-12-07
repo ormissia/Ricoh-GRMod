@@ -11,10 +11,9 @@
  * metadata; phones (Android 14+, iOS 18+), browsers and Lightroom show the picture brighter in the
  * highlights on an HDR screen, everything else shows the camera's picture.
  *
- * The gain map is made from the finished picture alone (no RAW data): the average Y of 4 x 4
- * pixels, through `HDR_GAIN.code`, says by how much a place is lifted: nothing below the
- * highlights' start, up to `HDR_GAIN.stops` stops at white. Highlights that the picture has
- * clipped come out brighter, without detail.
+ * GR IV HDF 1.21 samples the still's linear Bayer input at Pipe1. Its map pairs that
+ * measurement with the developed photograph inside the final canvas. Earlier releases
+ * derive the gain from the average Y of each 4 x 4 block.
  *
  * Where:
  *  - JpegEncodeMacroProcess::Execute (0x53727E10) is wrapped: after the encoder has run (the
@@ -45,7 +44,7 @@ import { assembleWords, branchTarget } from './arm';
 import { Patch, expectWord, u16le, u32le } from './build';
 import { HDRGAIN_CODE, HDRGAIN_CODE_LENGTH } from './hdrgain-code';
 import { FILMEDGE_CODE, FILMEDGE_CODE_LENGTH } from '../../gr4v121/aspect/filmedge-code';
-import { filmCaptureBudgetMethods, installFilmCaptureOwner } from '../../gr4v121/aspect/filmedge-owner';
+import { filmCaptureBudgetMethods, installFilmCaptureOwner, installRawGainCapture } from '../../gr4v121/aspect/filmedge-owner';
 import { filmEdgeCaptureBank } from '../../gr4v121/aspect/filmedge-stocks';
 import { APP, SPEC_MODEL, MODEL_NUMBER } from './datestamp-menu';
 import { JPEG_EXECUTE } from './datestamp';
@@ -157,6 +156,26 @@ export function gainCodes(start = HDR_GAIN.start): Uint8Array {
   return out;
 }
 
+/** Encoded ISO log gain for each pair of sensor-linear light and developed JPEG luma. */
+function rawGainCodes(finished: Uint8Array): Uint8Array {
+  const result = new Uint8Array(512 + 256 * 256);
+  result.set(finished);
+  const peak = 2 ** HDR_GAIN.stops, offset = 1 / 64;
+  for (let raw = 0; raw < 256; raw++) {
+    // RAW levels are exposure-matched against this shot's developed midtones before lookup.
+    const excess = Math.max(0, raw / 255 * peak - 1);
+    for (let y = 0; y < 256; y++) {
+      const base = srgbLinear(y / 255);
+      const shoulder = Math.max(0, Math.min(1, (base - 0.12) / 0.38));
+      const stops = Math.log2(1 + excess * shoulder * shoulder * (3 - 2 * shoulder) / (base + offset));
+      result[512 + raw * 256 + y] = Math.round(255 * Math.min(1, stops / HDR_GAIN.stops));
+    }
+  }
+  // Linear base luma divided by the HDR peak, in Q8. Used only for midtone metering.
+  for (let y = 0; y < 256; y++) result[256 + y] = Math.round(255 * srgbLinear(y / 255) / peak);
+  return result;
+}
+
 /** Decimal text of a number for XMP (at most 6 decimals, no trailing zeros). */
 function num(v: number): string {
   return String(Math.round(v * 1e6) / 1e6);
@@ -248,7 +267,7 @@ function hdrModule(filmEdge135: boolean): Uint8Array {
 type FilmSettings = { read: number; counters: number };
 
 /** Resource banks and native still-capture callbacks in Gr135CaptureContext field order. */
-function filmCaptureContext(patch: Patch, menu: FilmSettings, hdrGainMap: boolean, stocks?: readonly string[], hlgStyle?: number): number[] {
+function filmCaptureContext(patch: Patch, menu: FilmSettings, hdrGainMap: boolean, stocks?: readonly string[], hlgStyle?: number) {
   if (release !== '1.21') fail('bad-edit', '135 film borders require GR IV HDF firmware 1.21');
   expectWord(patch, JPEG_EXECUTE + 4, 0xe92ddff0);
   expectWord(patch, JPEG_EXECUTE + 8, 0xe30d6c74);
@@ -256,10 +275,11 @@ function filmCaptureContext(patch: Patch, menu: FilmSettings, hdrGainMap: boolea
     `mov ip,sp; push {r4-r12,lr,pc}; b #${JPEG_EXECUTE + 8}`, at), 16);
   const smallFormat = filmEdgeCaptureBank(stocks, false);
   const mediumFormat = filmEdgeCaptureBank(stocks, true);
-  return [patch.append(smallFormat, 4), smallFormat.length, patch.append(mediumFormat, 4), mediumFormat.length,
+  const beforeEncoder = [patch.append(smallFormat, 4), smallFormat.length, patch.append(mediumFormat, 4), mediumFormat.length,
     menu.read, hdrGainMap ? HDR_SWITCH_BYTE : 0, adr(0x550832a8), APP, SPEC_MODEL, MODEL_NUMBER,
     hlgStyle === undefined ? 0 : FRAME_LOOK, hlgStyle ?? 0,
-    adr(0x538f6604), adr(0x538f6a28), adr(0x538f666c), body, ...filmCaptureBudgetMethods(patch), menu.counters];
+    adr(0x538f6604), adr(0x538f6a28), adr(0x538f666c)];
+  return { beforeEncoder, body, afterEncoder: [...filmCaptureBudgetMethods(patch), menu.counters] };
 }
 
 /** Marks the context ('HDR1') so that a built file can be told apart. */
@@ -290,7 +310,8 @@ export function installHdrGainMap(patch: Patch, diag = false, hlgStyle?: number,
 
   const t = hdrTables();
   const at = (b: Uint8Array): number => patch.append(b, 4);
-  const code = at(t.code);
+  const rawGain = release === '1.21' && hdrGainMap;
+  const code = at(rawGain ? rawGainCodes(t.code) : t.code);
   const zig = at(Uint8Array.from(ZIGZAG));
   const recip = at(u32le(t.recip));
   const half = at(u16le(t.half));
@@ -300,17 +321,18 @@ export function installHdrGainMap(patch: Patch, diag = false, hlgStyle?: number,
   const pre = at(t.xmpPre);
   const post = at(t.xmpPost);
   const iso = at(t.iso);
-  const film = menu ? filmCaptureContext(patch, menu, hdrGainMap, stocks, hlgStyle) : [];
-  const ctx = patch.append(u32le([
+  const film = menu && filmCaptureContext(patch, menu, hdrGainMap, stocks, hlgStyle);
+  const prefix = [
     CACHE_CLEAN_INVALIDATE, HEAP_ALLOC, HEAP_FREE, HDR_STATE_WORD, code, zig, recip, half, dc, ac,
     head, t.head.length, t.sof, pre, t.xmpPre.length, post, t.xmpPost.length, iso, t.iso.length, diag ? 1 : 0,
-    HDR_CTX_MAGIC, diag ? HDR_COUNTERS : 0, ...film,
-  ]), 16);
+    HDR_CTX_MAGIC, diag ? HDR_COUNTERS : 0, ...(film?.beforeEncoder ?? []),
+  ];
+  const ctx = patch.append(u32le(film ? [...prefix, film.body, ...film.afterEncoder] : prefix), 16);
   const mod = patch.append(hdrModule(filmEdge135), 16);
   const lo = (v: number): number => v & 0xffff;
   const hi = (v: number): number => v >>> 16;
   // After the encoder: Execute runs (with the stubs before it) and returns here.
-  const tramp = hdrGainMap ? patch.append((a) => assembleWords(tail, a), 16) : 0;
+  const tramp = hdrGainMap ? (film?.body ?? patch.append((a) => assembleWords(tail, a), 16)) : 0;
   // Test builds count in HDR_COUNTERS: Execute entries and returns, block counts and infos.
   const cnt = (reg: string, offset: number, add: number): string => diag
     ? `movw r4, #${lo(HDR_COUNTERS)}; movt r4, #${hi(HDR_COUNTERS)}
@@ -344,6 +366,7 @@ export function installHdrGainMap(patch: Patch, diag = false, hlgStyle?: number,
        ${hitAsm}
        hlg_miss:`
     : '';
+  if (rawGain) installRawGainCapture(patch, ctx, mod, HDR_SWITCH_BYTE, hlgSkipEncode, filmEdge135);
   const wrap = hdrGainMap ? patch.append((a) => assembleWords(
     `push {r0, r1, r4, lr}
      ${cnt('ip', 0, 1)}
@@ -357,6 +380,7 @@ export function installHdrGainMap(patch: Patch, diag = false, hlgStyle?: number,
      ldr r2, [r2, #8]
      movw r0, #${lo(ctx)}; movt r0, #${hi(ctx)}
      mov r1, #${OP_POST}
+     ${rawGain ? 'mov r3, #0' : ''}
      bl #${mod}
      off: pop {r0, r1, r4, pc}`, a), 16) : 0;
   const countStub = patch.append((a) => assembleWords(
@@ -383,8 +407,12 @@ export function installHdrGainMap(patch: Patch, diag = false, hlgStyle?: number,
      b #${GET_BLOCK_INFO}
      ours: add sp, sp, #8
      pop {r4, pc}`, a), 16);
-  if (hdrGainMap) patch.setWord(JPEG_EXECUTE, (0xea000000 | (((wrap - (JPEG_EXECUTE + 8)) >> 2) & 0xffffff)) >>> 0,
-    'HDR gain map after the JPEG encode step');
+  if (hdrGainMap) {
+    // The film renderer owns the final canvas until this encoder callback returns.
+    if (film) patch.setWord(ctx + prefix.length * 4, wrap, 'HDR gain map from the submitted JPEG canvas');
+    else patch.setWord(JPEG_EXECUTE, (0xea000000 | (((wrap - (JPEG_EXECUTE + 8)) >> 2) & 0xffffff)) >>> 0,
+      'HDR gain map after the JPEG encode step');
+  }
   patch.setWord(SLOT_COUNT, countStub, filmEdge135 ? '135 film border: JPEG writer block count' : 'HDR gain map: JPEG writer block count');
   patch.setWord(SLOT_INFO, infoStub, filmEdge135 ? '135 film border: JPEG writer blocks' : 'HDR gain map: JPEG writer blocks');
   if (filmEdge135) {

@@ -7,10 +7,10 @@ import { Engine, fw, type BuildOptions } from '../src';
 import * as gr4v120 from '../src/fw/gr4v120';
 import * as gr4v121 from '../src/fw/gr4v121';
 import { branchWord } from '../src/fw/gr4v120/aspect/arm';
-import { filmEdgeLists } from '../src/fw/gr4v120/aspect/filmedge-menu';
 import { FILMEDGE_CATALOG } from '../src/fw/gr4v121/aspect/filmedge-catalog';
+import { FILM_FORMAT_ICON_WIDTH, FILM_ROW_ICON_SIZE, filmEdgeCoverIndex, filmEdgeCoverRgba, filmEdgeFormatRgba } from '../src/fw/gr4v121/aspect/filmedge-covers';
 import { FILM_PREVIEW_WIDTH, FILM_PREVIEW_HEIGHT, filmEdgePreviewIndex, filmEdgePreviewRgba } from '../src/fw/gr4v121/aspect/filmedge-previews';
-import { filmEdgeChoices } from '../src/fw/gr4v121/aspect/filmedge-selection';
+import { filmEdgeChoices, filmEdgeLists } from '../src/fw/gr4v121/aspect/filmedge-selection';
 import { filmEdgeCaptureBank } from '../src/fw/gr4v121/aspect/filmedge-stocks';
 
 const stockPath = process.env.GRMOD_GR4_121_FIRMWARE
@@ -76,6 +76,25 @@ it('provides a menu sample for each stock and gauge listed by the camera', () =>
   expect(Buffer.from(samples[0]).equals(samples[1])).toBe(false);
 });
 
+it('shows the cover for the selected gauge in the camera picker', () => {
+  const [portra, xtra, fuji400, astia] = filmEdgeChoices([
+    'kodak_portra_400', 'fujifilm_xtra_400', 'fujifilm_400', 'fujifilm_astia_100f',
+  ]);
+  for (const stock of [portra, xtra]) {
+    const small = filmEdgeCoverIndex(stock, false), medium = filmEdgeCoverIndex(stock, true);
+    expect(small).not.toBe(filmEdgeCoverIndex(0, false));
+    expect(medium).not.toBe(filmEdgeCoverIndex(0, true));
+    expect(Buffer.from(filmEdgeCoverRgba(small)).equals(filmEdgeCoverRgba(medium))).toBe(false);
+  }
+  expect(filmEdgeCoverIndex(fuji400, false)).not.toBe(filmEdgeCoverIndex(0, false));
+  expect(filmEdgeCoverIndex(fuji400, true)).toBe(filmEdgeCoverIndex(fuji400, false));
+  expect(filmEdgeCoverIndex(astia, true)).toBe(filmEdgeCoverIndex(0, true));
+  const icons = [false, true].map(medium => filmEdgeFormatRgba(medium));
+  for (const icon of icons) expect(icon).toHaveLength(FILM_FORMAT_ICON_WIDTH * FILM_ROW_ICON_SIZE * 4);
+  expect(Buffer.from(icons[0]).equals(icons[1])).toBe(false);
+  expect(filmEdgeCoverRgba(filmEdgeCoverIndex(portra, true), true)).toHaveLength(FILM_ROW_ICON_SIZE ** 2 * 4);
+});
+
 it.each([[], ['unknown'], ['kodak_portra_endura'], [three[0], three[0]], new Array(122).fill(three[0])])(
   'rejects an empty, unknown, non-film, repeated or oversized selection', (...ids: string[]) => {
     expect(() => filmEdgeChoices(ids)).toThrow(expect.objectContaining({ code: 'bad-edit' }));
@@ -111,6 +130,8 @@ describe.skipIf(!existsSync(stockPath))('GR IV HDF 1.21 film borders', () => {
     const built = new fw.Firmware(result.file);
     const section = built.sections().find((s) => s.name === 'RTOS')!;
     const rtos = Buffer.from(fw.sectionData(built.decoded, section));
+    const pipe1 = 0x537460f8;
+    expect(rtos.readUInt32LE(pipe1 - 0x53000000) !== branchWord(pipe1, 0x537341bc, 14, true)).toBe(hdrGainMap);
     // Check the native capture, Store and playback calls in the exported RTOS.
     for (const [site, original] of [
       [0x537375a0, 0x5373737c], [0x53732180, 0x53730ee0], [0x538208b4, 0x53820330],
@@ -134,7 +155,7 @@ describe.skipIf(!existsSync(stockPath))('GR IV HDF 1.21 film borders', () => {
     }
   });
 
-  it('keeps the existing HDR output byte-identical when film borders are off', async () => {
+  it('uses the standalone HDR build when film borders are off', async () => {
     const hdr = await engine.buildFirmware([], [], [], { hdrGainMap: true, filmEdge135: false, filmEdge135Stocks: three });
     const golden = JSON.parse(readFileSync(new URL('./golden-builds.json', import.meta.url), 'utf8'));
     expect(hdr.sha256).toBe(golden['gr4-1.21']['HDR gain map']);
@@ -143,15 +164,15 @@ describe.skipIf(!existsSync(stockPath))('GR IV HDF 1.21 film borders', () => {
     expect(summary.filmEdge135Stocks).toBeUndefined();
   });
 
-  it.each([false, true])('builds XPan previews with the date imprint and grain set to %s', async (filmGrain) => {
+  it.each([false, true])('builds XPan with HDR, film borders, date imprint and grain set to %s', async (filmGrain) => {
     const ratios = [{ name: '65:24', ratio: '65:24' }];
     const result = await engine.buildFirmware([], ratios, [], {
-      dateStamp: true, filmGrain, filmEdge135: true, filmEdge135Stocks: three,
+      dateStamp: true, filmGrain, filmEdge135: true, filmEdge135Stocks: three, hdrGainMap: true,
     });
     expect(Object.values(result.checks).every(Boolean)).toBe(true);
     const inspected = await engine.inspect(result.file);
     expect(inspected).toMatchObject({
-      verified: true, dateStamp: true, filmEdge135Stocks: three,
+      verified: true, dateStamp: true, filmEdge135Stocks: three, hdrGainMap: true,
       ratios: [expect.objectContaining({ name: '65:24', sizes: expect.arrayContaining([[6192, 2272]]) })],
     });
     expect(!!inspected.filmGrain).toBe(filmGrain);

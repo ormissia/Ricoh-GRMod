@@ -189,12 +189,23 @@ function hi(v: number): number {
   return v >>> 16;
 }
 
+/** A saved assignment beyond this build's function table reads as an empty slot. */
+export function limitAdjSlotFunctions(patch: Patch, maxFunction: number): void {
+  SLOT_GETTERS.forEach((at, i) => {
+    expectWord(patch, at, 0xe5d00920 + i);
+    expectWord(patch, at + 4, 0xe12fff1e);
+    const getter = patch.append((a) => assembleWords(
+      `ldrb r0, [r0, #${0x920 + i}]; cmp r0, #${maxFunction}; movhi r0, #0; bx lr`, a), 16);
+    patch.setWord(at, branchTo(at, getter, 14), 'ADJ: bound the assigned function');
+  });
+}
+
 /**
  * Install soft focus on the ADJ lever. `patch` must already hold the scaffold of `build.ts`
  * (relocated catalogs). Returns the ICONBIN data with the icon appended.
  */
 export function installAdjSoftFocus(patch: Patch, iconbin: Uint8Array, maxFunction = ADJ_FUNCTIONS - 1): Uint8Array {
-  if (!(Number.isInteger(maxFunction) && maxFunction >= ADJ_FUNCTIONS - 1 && maxFunction <= ADJ_FUNCTIONS + 2)) fail('internal', 'soft focus: the last ADJ function');
+  if (!(Number.isInteger(maxFunction) && maxFunction >= ADJ_FUNCTIONS - 1 && maxFunction <= 0x1f)) fail('internal', 'soft focus: the last ADJ function');
   // --- Checks of the official code this relies on.
   for (const [off, value] of OFFICIAL_RECORD) expectWord(patch, ADJ_TABLE + ADJ_SOFT_FOCUS * ADJ_RECORD + off, value);
   if (ADJ_SOFT_FOCUS >= ADJ_FUNCTIONS) fail('internal', 'soft focus must reuse a record of the table');
@@ -216,10 +227,6 @@ export function installAdjSoftFocus(patch: Patch, iconbin: Uint8Array, maxFuncti
   expectWord(patch, adr(0x53739b10), 0xe2533004); // subs r3, r3, #4 (flags set anew after each site)
   expectWord(patch, adr(0x53739b68), 0xe5d127b5); // ldrb r2, [r1, #0x7b5]
   expectWord(patch, adr(0x53739b34), 0xe3a03000); // mov r3, #0
-  SLOT_GETTERS.forEach((at, i) => {
-    expectWord(patch, at, 0xe5d00920 + i); // ldrb r0, [r0, #0x920 + i]
-    expectWord(patch, at + 4, 0xe12fff1e); // bx lr
-  });
   expectWord(patch, adr(0x538c9910), 0xe3580008); // cmp r8, #8
   expectWord(patch, adr(0x538c9f44), 0xe0281893); // mla r8, r3, r8, r1
   expectWord(patch, adr(0x538c98f0) + 8 + 0x1a0, adr(0x53b754c0)); // the clarity table the function copies
@@ -323,12 +330,7 @@ export function installAdjSoftFocus(patch: Patch, iconbin: Uint8Array, maxFuncti
     patch.setWord(site, branchTo(site, gate, 14), 'ADJ soft focus: digital filter step');
   }
 
-  // --- Slot getters: a stored function above 0x14 (test 080 with exposure preview on the ADJ lever: 0x15) reads as off.
-  SLOT_GETTERS.forEach((at, i) => {
-    const getter = patch.append((a) => assembleWords(
-      `ldrb r0, [r0, #${0x920 + i}]; cmp r0, #${maxFunction}; movhi r0, #0; bx lr`, a), 16);
-    patch.setWord(at, branchTo(at, getter, 14), 'ADJ soft focus: slot getter');
-  });
+  limitAdjSlotFunctions(patch, maxFunction);
 
   // --- Image processing.
   const rows = patch.append(softFocusRows(), 16);

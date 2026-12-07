@@ -18,6 +18,7 @@ import { JPEG_EXECUTE } from '../src/fw/aspect/datestamp';
 import { HDR_LIST_ID, HDR_TEXT_ID } from '../src/fw/aspect/datestamp-menu';
 import { WRITER_VTABLE as WRITER_VTABLE_120 } from '../src/fw/gr4v120/aspect/hdrgain';
 import { HDRGAIN_SOURCE_SHA256 as HDRGAIN_SOURCE_SHA256_120 } from '../src/fw/gr4v120/aspect/hdrgain-code';
+import { HDRGAIN_SOURCE_SHA256 as HDRGAIN_SOURCE_SHA256_121 } from '../src/fw/gr4v121/aspect/hdrgain-code';
 import type { ExtraSlotSpec } from '../src';
 
 const P = fileURLToPath(new URL('../testdata/private/', import.meta.url));
@@ -74,6 +75,8 @@ describe('HDR gain map: tables', () => {
     expect(createHash('sha256').update(src).digest('hex')).toBe(HDRGAIN_SOURCE_SHA256);
     const src120 = readFileSync(new URL('../../tools/gr4v120/hdrgain/hdrgain.c', import.meta.url));
     expect(createHash('sha256').update(src120).digest('hex')).toBe(HDRGAIN_SOURCE_SHA256_120);
+    const src121 = readFileSync(new URL('../../tools/gr4v121/hdrgain/hdrgain.c', import.meta.url));
+    expect(createHash('sha256').update(src121).digest('hex')).toBe(HDRGAIN_SOURCE_SHA256_121);
   });
 });
 

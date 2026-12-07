@@ -8,9 +8,9 @@ const target = 0x538ad828;
 const store = 0x53730ee0;
 const release = 0x5374e1e0;
 
-export function filmCaptureBudgetMethods(patch: Patch): number[] {
+function captureDimensions(patch: Patch, sensorWindow: boolean): number {
   // ImageGeometry::GetImageSize uses VFP s0 for the photo's crop factor.
-  const dimensions = patch.append(at => assembleWords(`
+  return patch.append(at => assembleWords(`
     push {r4, r5, r6, lr}
     mov r4, r0
     mov r5, r1
@@ -19,7 +19,7 @@ export function filmCaptureBudgetMethods(patch: Patch): number[] {
     bl #${0x538f8d24}
     ldr ip, [r0]
     ldr ip, [ip, #8]
-    ldrb r1, [r4, #0x7e0]
+    ${sensorWindow ? 'mov r1, #0' : 'ldrb r1, [r4, #0x7e0]'}
     ldrb r2, [r4, #0x7da]
     mov r3, r5
     add r4, r4, #0x700
@@ -30,8 +30,47 @@ export function filmCaptureBudgetMethods(patch: Patch): number[] {
     bx ip
     add sp, sp, #8
     pop {r4, r5, r6, pc}`, at), 16);
-  return [budget, target, maximum, 0x538ad7e0, 0x538ada18, 0x538ad58c, 0x538ad56c, dimensions,
+}
+
+export function filmCaptureBudgetMethods(patch: Patch): number[] {
+  return [budget, target, maximum, 0x538ad7e0, 0x538ada18, 0x538ad58c, 0x538ad56c, captureDimensions(patch, false),
     0x537334dc, 0x53733490, 0x537334c0, 0x537370a0];
+}
+
+export function installRawGainCapture(patch: Patch, ctx: number, module: number, hdrSwitch: number, hlgSkip: string, film: boolean): void {
+  const site = 0x537460f8, getConfig = 0x537341bc;
+  const dimensions = captureDimensions(patch, true);
+  expectWord(patch, site, branchWord(site, getConfig, 14, true));
+  const hook = patch.append(at => assembleWords(`
+    cmp r1, #4
+    bne #${getConfig}
+    push {r0-r3, ip, lr}
+    movw ip, #${hdrSwitch & 0xffff}; movt ip, #${hdrSwitch >>> 16}
+    ldrb ip, [ip]; tst ip, #1; bne off
+    ${hlgSkip}
+    mov r2, r0
+    movw r3, #${dimensions & 0xffff}; movt r3, #${dimensions >>> 16}
+    movw r0, #${ctx & 0xffff}; movt r0, #${ctx >>> 16}
+    mov r1, #5
+    bl #${module}
+    off: pop {r0-r3, ip, lr}
+    b #${getConfig}`, at), 16);
+  patch.setWord(site, branchWord(site, hook, 14, true), 'Sample this photo before Pipe1 develops its Bayer input');
+  if (!film) installCaptureRelease(patch, ctx, module, 6);
+}
+
+function installCaptureRelease(patch: Patch, ctx: number, module: number, op: number): void {
+  const site = 0x5374e3cc;
+  expectWord(patch, site, branchWord(site, release, 14, true));
+  const hook = patch.append(at => assembleWords(`
+    push {r0, r1, r4, lr}
+    mov r2, r1
+    mov r1, #${op}
+    movw r0, #${ctx & 0xffff}; movt r0, #${ctx >>> 16}
+    bl #${module}
+    pop {r0, r1, r4, lr}
+    b #${release}`, at), 16);
+  patch.setWord(site, branchWord(site, hook, 14, true), 'Release still capture photo attachments');
 }
 
 export function installFilmCaptureOwner(patch: Patch, ctx: number, module: number): void {
@@ -111,13 +150,5 @@ export function installFilmCaptureOwner(patch: Patch, ctx: number, module: numbe
       pop {pc}`, at), 16);
     call(site, original, singleCall, '135 use the same open photo for full-size single playback');
   }
-  const releaseCall = patch.append(at => assembleWords(`
-    push {r0, r1, r4, lr}
-    mov r2, r1
-    mov r1, #24
-    ${context}
-    bl #${module}
-    pop {r0, r1, r4, lr}
-    b #${release}`, at), 16);
-  call(0x5374e3cc, release, releaseCall, '135 still capture release photo attachment');
+  installCaptureRelease(patch, ctx, module, 24);
 }

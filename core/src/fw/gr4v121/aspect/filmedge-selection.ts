@@ -15,3 +15,9 @@ export function filmEdgeChoices(ids?: readonly string[]): number[] {
   if (new Set(choices).size !== choices.length) throw new FirmwareError('bad-edit', 'Duplicate 135 film stock');
   return choices;
 }
+
+/** Keep the Mac ordering in each camera menu. The 120 menu needs a 120 border for the stock. */
+export function filmEdgeLists(choices: readonly number[]): { formats: number[]; stocks: [number[], number[]] } {
+  const film120 = choices.filter((id) => FILMEDGE_CATALOG[id - 1].supports120);
+  return { formats: film120.length ? [0, 1] : [0], stocks: [Array.from(choices), film120] };
+}
