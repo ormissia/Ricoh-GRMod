@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 typedef struct {
-    void *job, *photo, *requested_thumb, *screen_photo, *screen_memory;
+    void *job, *photo, *requested_preview, *screen_photo, *screen_memory;
     void *probe_open;
     uint32_t file;
     uint8_t medium, preview_layer, main_complete;

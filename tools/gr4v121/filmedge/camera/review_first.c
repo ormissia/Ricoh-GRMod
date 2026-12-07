@@ -135,15 +135,15 @@ int gr135_review_transfer(Gr135FirstFrame *s, void *j, void *p0, void *mem) {
     }
     if (m->layer != s->preview_layer || p0 != s->photo || !same(s, p0))
         return read_job(j, p0, m);
-    __atomic_store_n(&s->requested_thumb, m, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->requested_preview, m, __ATOMIC_RELEASE);
     int result = read_job(j, p0, m);
-    __atomic_store_n(&s->requested_thumb, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->requested_preview, NULL, __ATOMIC_RELEASE);
     return result;
 }
 
 int gr135_review_file_layer(Gr135FirstFrame *s, void *still, void *open, uint32_t layer, void *p0, void *mem) {
     const int ok = read_open(still, open, layer, p0, mem);
-    if (!ok || !s || layer != s->preview_layer || __atomic_load_n(&s->requested_thumb, __ATOMIC_ACQUIRE) != mem)
+    if (!ok || !s || layer != s->preview_layer || __atomic_load_n(&s->requested_preview, __ATOMIC_ACQUIRE) != mem)
         return ok;
     Photo *photo = p0;
     Job *job = __atomic_load_n(&s->job, __ATOMIC_ACQUIRE);

@@ -165,19 +165,21 @@ static uint32_t dcf(const FileKey *key) {
 }
 
 int gr135_playback_enable(Gr135PendingPlayback *play, Gr135ReviewCache *cache) {
-    if (!play)
+    if (!play || !play->worker)
         return enable_playback();
-    gr135_playback_present(play, cache);
-    int enabled = enable_playback();
     uint32_t photo = wanted(play, cache, play->worker);
-    if (!photo || play->shown != play->worker)
-        return enabled;
+    if (!photo)
+        return 0;
+    gr135_playback_present(play, cache);
+    if (wanted(play, cache, play->worker) != photo)
+        return 0;
+    int enabled = enable_playback();
     /* Look up and select by DCF on the Media task, which owns the mutable album. */
     uint8_t *manager = media_manager();
     unsigned medium = manager[5];
     for (unsigned i = 0; i <= 60; ++i) {
         if (wanted(play, cache, play->worker) != photo)
-            return enabled;
+            return 0;
         uint32_t key = file_for(play, medium, photo);
         if (key) {
             __atomic_store_n(&play->index_request, play->worker, __ATOMIC_RELEASE);
@@ -194,7 +196,7 @@ int gr135_playback_enable(Gr135PendingPlayback *play, Gr135ReviewCache *cache) {
                 return 1;
             }
         } else if (photo != gr135_review_latest(cache)) {
-            return enabled;
+            return play->shown != play->worker && enabled;
         }
         if (!delay(50))
             break;
@@ -226,9 +228,11 @@ void gr135_playback_index(Gr135PendingPlayback *play, const Gr135ReviewCache *ca
 }
 
 int gr135_playback_matches(const Gr135PendingPlayback *play, const Gr135ReviewCache *cache, const void *photo) {
+    if (play->worker && !wanted(play, cache, play->worker))
+        return 0;
     if (!play->matched_file)
         return 1;
-    if (!photo || !wanted(play, cache, play->worker))
+    if (!photo)
         return 0;
     const FileKey *key = (const FileKey *)((const uint8_t *)photo + 0xc);
     return key->medium == play->matched_medium && dcf(key) == play->matched_file;
