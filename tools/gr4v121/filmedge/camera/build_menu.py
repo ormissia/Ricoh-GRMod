@@ -26,6 +26,8 @@ EXPORTS = (
     "fm_adj_text",
     "fm_adj_draw",
     "fm_adj_confirm",
+    "fm_adj_reset",
+    "fm_adj_restore_focus",
     "fm_live_update",
     "fm_live_prepare",
     "fm_live_draw",

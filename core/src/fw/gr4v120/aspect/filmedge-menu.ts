@@ -17,7 +17,7 @@ import { ICON_CATALOG, TEXT_CATALOG, Patch, expectWord, u16le, u32le, widenTextR
 import { BATTERY_ICON_ID } from './battery';
 import { addMenuIcons } from './viewmenu';
 import {
-  ICON_OFF, ICON_ON, SUBMENU_CONTROLLER_ID, TEXT_OFF,
+  ICON_OFF, ICON_ON, SUBMENU_CONTROLLER_ID, TEXT_OFF, TEXT_ON,
   addSubmenuRecord, hookControllerFactory, installTexts, submenuTemplate, type StillLine,
 } from './datestamp-menu';
 
@@ -30,6 +30,9 @@ const FORMAT_TITLE = TITLE + FILMEDGE_CATALOG.length + 1;
 const GR_FORMAT = 2;
 const GR_SELECTION = 0x100;
 const APPLY_ONLY_TITLE = FORMAT_TITLE + GR_FORMAT + GR_BORDER_STYLES.length + 1;
+const ADJ_BACK_TITLE = APPLY_ONLY_TITLE + 1;
+const ADJ_MODE_TITLE = ADJ_BACK_TITLE + 1;
+const ADJ_HIDE_TITLE = ADJ_MODE_TITLE + 1;
 // Above the Modern skin's 66 contiguous slots and below the end of the native icon catalog.
 const FORMAT_ICON = 1216;
 const COVER_ICON = FORMAT_ICON + 2;
@@ -37,6 +40,8 @@ const GR_FORMAT_ICON = 1260;
 const GR_STYLE_ICON = GR_FORMAT_ICON + 1;
 const ADJ_BORDER_ICON = GR_STYLE_ICON + GR_BORDER_STYLES.length;
 const ROOT_FILM_FORMAT_ICON = ADJ_BORDER_ICON + 1;
+const ADJ_BACK_ICON = ROOT_FILM_FORMAT_ICON + 2;
+const ADJ_HIDE_ICON = ADJ_BACK_ICON + 1;
 const NAMES = [
   'Okraj filmu', 'Filmkant', 'Film Border', 'Filmin reunus', 'Bordure de film', 'Filmrand', 'Περιθώριο φιλμ',
   'Filmszegély', 'Bordo pellicola', 'フィルム枠', '필름 테두리', 'Filmrand', 'Ramka filmu', 'Borda do filme',
@@ -66,7 +71,8 @@ export function filmEdgeMenu(patch: Patch, choices: number[], grOrder: number[])
   // The final installer fills the state pointer's RAM address after the other features reserve their storage.
   const context = patch.append(u32le([0, ...banks, ...rows.map((list) => list.length), supported,
     0, 0, 0, TITLE, FORMAT_TITLE, FORMAT_TITLE + GR_FORMAT, covers, FORMAT_ICON, GR_FORMAT_ICON, ICON_ON, 0,
-    ROOT_FILM_FORMAT_ICON]), 4);
+    ROOT_FILM_FORMAT_ICON, ADJ_MODE_TITLE, ADJ_BACK_TITLE, ADJ_BACK_ICON,
+    TEXT_OFF, TEXT_ON, ADJ_HIDE_TITLE, ICON_OFF, ICON_ON, ADJ_HIDE_ICON]), 4);
   const code = patch.append(Uint8Array.from(atob(FILM_MENU_CODE), (s) => s.charCodeAt(0)), 16);
   const callback = (name: keyof typeof FILM_MENU_EXPORTS) =>
     arm(patch, `${load('r0', context)}; b #${code + FILM_MENU_EXPORTS[name]}`);
@@ -93,6 +99,27 @@ function pairedIcon(id: number, logo: PreviewImage, preview: PreviewImage, gap: 
     }
   }
   return { id, w, h, px };
+}
+
+function adjBackIcon(): Uint8Array {
+  const size = FILM_ROW_ICON_SIZE;
+  const pixels = new Uint8Array(size * size * 4);
+  for (let y = 10; y <= 30; y++) {
+    const x = 13 + Math.abs(y - 20);
+    const start = (y * size + x) * 4;
+    pixels.fill(255, start, start + 12);
+  }
+  return pixels;
+}
+
+function adjHiddenBorderIcon(): Uint8Array {
+  const pixels = grBorderRgba(GR_BORDER_ICON);
+  for (let y = 7; y <= 32; y++) {
+    const x = 39 - y;
+    const start = (y * FILM_ROW_ICON_SIZE + x - 1) * 4;
+    pixels.fill(255, start, start + 12);
+  }
+  return pixels;
 }
 
 function addBorderPreviews(p: Patch, iconbin: Uint8Array, m: FilmMenu): Uint8Array {
@@ -145,9 +172,11 @@ function addBorderPreviews(p: Patch, iconbin: Uint8Array, m: FilmMenu): Uint8Arr
     rowIcons.push({ id, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: filmEdgeCoverRgba(cover, true) });
   }
   const grIcons = grLogos.map(({ width: w, height: h, rgba: px }, i) => ({ id: GR_STYLE_ICON + i, w, h, px }));
-  if (ICON_CATALOG + (ROOT_FILM_FORMAT_ICON + GR_FORMAT) * 4 > TEXT_CATALOG)
+  if (ICON_CATALOG + (ADJ_HIDE_ICON + 1) * 4 > TEXT_CATALOG)
     throw new FirmwareError('no-space', 'No icon slots for the border menu');
   rowIcons.push({ id: ADJ_BORDER_ICON, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: grBorderRgba(GR_BORDER_ICON) });
+  rowIcons.push({ id: ADJ_BACK_ICON, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: adjBackIcon() });
+  rowIcons.push({ id: ADJ_HIDE_ICON, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: adjHiddenBorderIcon() });
   return addMenuIcons(p, iconbin, [...images.values(), ...grPreviews, ...rowIcons, ...grIcons]);
 }
 
@@ -220,9 +249,12 @@ export function installFilmEdgeMenu(p: Patch, m: FilmMenu, iconbin: Uint8Array):
     ...m.choices.map((id) => ({ id: TITLE + id, names: FILMEDGE_CATALOG[id - 1].name })),
     ...GR_BORDER_STYLES.map((preset, i) => ({ id: FORMAT_TITLE + GR_FORMAT + i + 1, names: borderNames(preset) })),
     { id: APPLY_ONLY_TITLE, names: borderNames(['Apply, Hide in Live View', '应用但不展示边框', '套用但不顯示邊框']) },
+    { id: ADJ_BACK_TITLE, names: borderNames(['Back', '返回', '返回']) },
+    { id: ADJ_MODE_TITLE, names: borderNames(['Border Mode', '边框模式', '邊框模式']) },
+    { id: ADJ_HIDE_TITLE, names: borderNames(['On, Hide in Live View', '开启但不展示边框', '開啟但不顯示邊框']) },
   ];
   const adjTitles = new Array<number>(GR_SELECTION + GR_BORDER_STYLES.length + 1).fill(TEXT_OFF);
-  let title = APPLY_ONLY_TITLE + 1;
+  let title = ADJ_HIDE_TITLE + 1;
   for (const f of m.formats) for (const choice of m.rows[f]) {
     if (f === GR_FORMAT) {
       adjTitles[GR_SELECTION + choice] = FORMAT_TITLE + GR_FORMAT + choice;
@@ -289,27 +321,42 @@ function installFilmCounterStore(p: Patch, m: FilmMenu): void {
   p.setWord(saveSite, branchWord(saveSite, save), 'film settings with original camera settings save');
 }
 
-/** The native ADJ strip shows the border choices with icons and applies the focused value on OK. */
+/** The native ADJ strip shows both pages and applies a border on confirmation. */
 export function installFilmEdgeAdj(p: Patch, m: FilmMenu, fn: number): number {
+  const entry = (name: keyof typeof FILM_MENU_EXPORTS) => m.code + FILM_MENU_EXPORTS[name];
   const handler = (name: keyof typeof FILM_MENU_EXPORTS, contextReg = 'r0') =>
-    arm(p, `${load(contextReg, m.context)}; b #${m.code + FILM_MENU_EXPORTS[name]}`);
+    arm(p, `${load(contextReg, m.context)}; b #${entry(name)}`);
+  const allocateRows = 0x531bdaec;
+  expectWord(p, allocateRows, 0xe12fff32); // The constructor asks each function for its maximum row count.
+  const capacity = Math.max(4, 1 + m.formats.length, ...m.rows.map((rows) => 1 + rows.length));
+  const count = arm(p, `${load('ip', allocateRows + 4)}; cmp lr, ip; movweq r0, #${capacity}; bxeq lr
+    ${load('r0', m.context)}; b #${entry('fm_adj_count')}`);
+  const reset = handler('fm_adj_reset');
   const table = appendAdjFunction(p, fn, {
     name: TITLE, icon: ADJ_BORDER_ICON, text: handler('fm_adj_text', 'r2'),
-    count: handler('fm_adj_count'), current: handler('fm_adj_current'), draw: handler('fm_adj_draw', 'r2'),
+    count, current: handler('fm_adj_current'), draw: handler('fm_adj_draw', 'r2'), enter: reset, leave: reset,
     // The native setter also runs as the highlight moves. Only confirmation commits the border.
     set: arm(p, 'bx lr'),
   });
 
-  const confirm = 0x531bd654, slotFunction = 0x531bf0c0;
-  const accept = arm(p, `push {r4, lr}; mov r4, r0; ldrb r1, [r4, #0x1fc]; bl #${slotFunction}
+  const slotFunction = 0x531bf0c0;
+  const action = (name: 'fm_adj_confirm' | 'fm_adj_restore_focus', original: number) => arm(p,
+    `push {r4, lr}; mov r4, r0; ldrb r1, [r4, #0x1fc]; bl #${slotFunction}
     cmp r0, #${fn}; bne native
-    mov r0, r4; ${load('r1', m.context)}; bl #${m.code + FILM_MENU_EXPORTS.fm_adj_confirm}
-    native: mov r0, r4; pop {r4, lr}; b #${confirm}`);
+    mov r0, r4; ${load('r1', m.context)}; bl #${entry(name)}
+    cmp r0, #0; popne {r4, pc}
+    native: mov r0, r4; pop {r4, lr}; b #${original}`);
+  const confirm = 0x531bd654;
+  const accept = action('fm_adj_confirm', confirm);
   // The OK key and the on-screen OK button have separate calls to the same native action.
   for (const [site, link] of [[0x531c1414, true], [0x531bd680, false]] as const) {
     expectWord(p, site, branchWord(site, confirm, 14, link));
     p.setWord(site, branchWord(site, accept, 14, link), 'ADJ: confirm the focused border');
   }
+  const restore = 0x531c0b7c, focusSite = 0x531c0d94;
+  expectWord(p, focusSite, branchWord(focusSite, restore, 14, true));
+  p.setWord(focusSite, branchWord(focusSite, action('fm_adj_restore_focus', restore), 14, true),
+    'ADJ border: restore focus to the current page');
   return table;
 }
 

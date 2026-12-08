@@ -4,6 +4,7 @@
 #include "live_preview.h"
 
 enum { RECORD = 75, MAGIC = 0x314d4546, FORMAT_135 = 0, FORMAT_120 = 1, FORMAT_GR = 2, FORMATS = 3 };
+enum { BORDER_OFF, BORDER_ON, BORDER_ON_HIDDEN, BORDER_MODES };
 typedef struct {
     uint32_t magic;
     uint32_t reserved;
@@ -35,6 +36,8 @@ typedef struct {
     uint32_t apex[3];
     unsigned has_exposure, orientation;
     FilmDisplay display;
+    unsigned adj_page;
+    unsigned adj_focus; /* Row plus one for the next list rebuild. */
 } FilmRuntime;
 
 typedef struct {
@@ -47,7 +50,8 @@ typedef struct {
     const uint16_t *covers;
     uint32_t format_icon_base, gr_icon, apply_only_icon;
     const uint16_t *adj_titles;
-    uint32_t root_film_icon_base;
+    uint32_t root_film_icon_base, mode_title, back_title, back_icon;
+    uint32_t mode_titles[BORDER_MODES], mode_icons[BORDER_MODES];
 } FilmMenu;
 
 typedef struct {
@@ -65,6 +69,7 @@ _Static_assert(sizeof(CounterRecord) == 16 && __builtin_offsetof(CounterRecord, 
 _Static_assert(__builtin_offsetof(FilmMenu, covers) == 56, "film menu resource pointers");
 _Static_assert(__builtin_offsetof(FilmMenu, adj_titles) == 72, "ADJ border titles");
 _Static_assert(__builtin_offsetof(FilmMenu, root_film_icon_base) == 76, "root film icons");
+_Static_assert(__builtin_offsetof(FilmMenu, mode_titles) == 92, "ADJ mode titles");
 _Static_assert(sizeof(FilmRuntime) <= 0x100, "film settings runtime allocation");
 
 #define NATIVE(address, type) ((type)(uintptr_t)(address))
@@ -185,19 +190,39 @@ static void write_choice(FilmChoice c) {
     __atomic_store_n(USER_GR_CHOICE, gr, __ATOMIC_RELEASE);
 }
 
-void fm_set_root_mode(const FilmMenu *m, unsigned apply_only) {
-    FilmChoice c = choice(m);
-    if (apply_only && !c.last[c.format]) c.format = FORMAT_GR;
-    c.enabled = c.apply_only = apply_only;
+static unsigned border_mode(FilmChoice c) {
+    if (!c.enabled) return BORDER_OFF;
+    return c.apply_only ? BORDER_ON_HIDDEN : BORDER_ON;
+}
+
+static unsigned chosen_format(FilmChoice c) {
+    return c.last[c.format] ? c.format : FORMAT_GR;
+}
+
+static void set_border_mode(FilmChoice c, unsigned mode) {
+    c.enabled = mode != BORDER_OFF;
+    c.apply_only = mode == BORDER_ON_HIDDEN;
+    if (c.enabled) c.format = chosen_format(c);
     write_choice(c);
+}
+
+void fm_set_root_mode(const FilmMenu *m, unsigned toggle_apply_only) {
+    FilmChoice c = choice(m);
+    unsigned mode = BORDER_OFF;
+    if (toggle_apply_only) mode = c.apply_only ? BORDER_ON : BORDER_ON_HIDDEN;
+    set_border_mode(c, mode);
 }
 
 static void select_stock(FilmChoice selected, unsigned format, unsigned stock) {
     selected.format = format;
     selected.last[format] = stock;
-    selected.enabled = 1;
-    selected.apply_only = 0;
     write_choice(selected);
+}
+
+static unsigned remembered_row(const FilmMenu *m, unsigned format, unsigned stock) {
+    for (unsigned row = 0; row < m->count[format]; ++row)
+        if (m->rows[format][row] == stock) return row;
+    return 0;
 }
 
 typedef struct {
@@ -216,6 +241,7 @@ typedef void (*SetRect)(void *, const int *);
 #define ITEM_ICON_TEXT NATIVE(0x5359eae4, void (*)(void *, unsigned, unsigned))
 #define ADJ_ITEM_ICON NATIVE(0x535a198c, SetValue)
 #define ADJ_ITEM_TEXT NATIVE(0x535a1a60, SetValue)
+#define ADJ_REFRESH NATIVE(0x531c0f08, void (*)(void *))
 #define TITLE_SET NATIVE(0x535a2ea4, SetValue)
 #define GRAPHIC_ICON NATIVE(0x5359aa2c, SetValue)
 #define VIEW_VISIBLE NATIVE(0x535ad6ac, SetValue)
@@ -230,22 +256,58 @@ typedef void (*SetRect)(void *, const int *);
 _Static_assert(__builtin_offsetof(FilmRuntime, picker) == 4, "stock controller mode");
 _Static_assert(__builtin_offsetof(PreviewController, list) == 0x168, "End Screen widgets");
 
+enum { ADJ_MODE_PAGE = FORMATS + 1 };
+enum { ADJ_BACK = GR_BORDER_SELECTION + GR_STYLE_MASK + 1, ADJ_MODE, ADJ_MODE_CHOICE,
+       ADJ_FORMAT = ADJ_MODE_CHOICE + BORDER_MODES };
+
 static unsigned adj_choice(const FilmMenu *m, unsigned row) {
-    if (row == 0) return 0;
+    unsigned page = m->runtime->adj_page;
+    if (page) {
+        if (!row) return ADJ_BACK;
+        --row;
+        if (page == ADJ_MODE_PAGE) return row < BORDER_MODES ? ADJ_MODE_CHOICE + row : UINT32_MAX;
+        unsigned format = page - 1;
+        return row < m->count[format] ? choice_id(format, m->rows[format][row]) : UINT32_MAX;
+    }
+    if (!row) return ADJ_MODE;
     --row;
     for (unsigned format = 0; format < FORMATS; ++format) {
-        if (row < m->count[format]) return choice_id(format, m->rows[format][row]);
-        row -= m->count[format];
+        if (!m->count[format]) continue;
+        if (!row) return ADJ_FORMAT + format;
+        --row;
     }
     return UINT32_MAX;
 }
 
 unsigned fm_adj_count(const FilmMenu *m) {
-    return 1 + m->count[FORMAT_135] + m->count[FORMAT_120] + m->count[FORMAT_GR];
+    unsigned page = m->runtime->adj_page;
+    if (page == ADJ_MODE_PAGE) return 1 + BORDER_MODES;
+    if (page) return 1 + m->count[page - 1];
+    return 1 + !!m->count[FORMAT_135] + !!m->count[FORMAT_120] + !!m->count[FORMAT_GR];
+}
+
+static unsigned adj_default_choice(const FilmMenu *m, FilmChoice c) {
+    unsigned page = m->runtime->adj_page;
+    if (page == ADJ_MODE_PAGE) return ADJ_MODE_CHOICE + border_mode(c);
+    if (page) {
+        unsigned format = page - 1;
+        return choice_id(format, c.last[format]);
+    }
+    return c.enabled ? ADJ_FORMAT + c.format : ADJ_MODE;
 }
 
 unsigned fm_adj_current(const FilmMenu *m, unsigned row) {
-    return adj_choice(m, row) == fm_read(m);
+    FilmChoice c = choice(m);
+    unsigned page = m->runtime->adj_page;
+    if (page && page != ADJ_MODE_PAGE && c.format != page - 1) return 0;
+    return adj_choice(m, row) == adj_default_choice(m, c);
+}
+
+static unsigned adj_row(const FilmMenu *m, unsigned value) {
+    unsigned rows = fm_adj_count(m);
+    for (unsigned row = 0; row < rows; ++row)
+        if (adj_choice(m, row) == value) return row;
+    return 0;
 }
 
 static void *adj_list(void *controller) {
@@ -260,25 +322,69 @@ static unsigned adj_focused(void *controller, const FilmMenu *m) {
 void fm_adj_text(void *controller, unsigned row, const FilmMenu *m) {
     unsigned value = adj_choice(m, row);
     if (value == UINT32_MAX) return;
-    ROW_TEXT(*(void **)((uint8_t *)controller + 0x160), m->adj_titles[value], 0);
+    unsigned title;
+    if (value >= ADJ_FORMAT) title = m->format_title_base + value - ADJ_FORMAT;
+    else if (value >= ADJ_MODE_CHOICE) title = m->mode_titles[value - ADJ_MODE_CHOICE];
+    else if (value == ADJ_MODE) title = m->mode_title;
+    else if (value == ADJ_BACK) title = m->back_title;
+    else title = m->adj_titles[value];
+    ROW_TEXT(*(void **)((uint8_t *)controller + 0x160), title, 0);
 }
 
 void fm_adj_draw(void *controller, unsigned row, const FilmMenu *m) {
     unsigned value = adj_choice(m, row);
     if (value == UINT32_MAX) return;
+    unsigned icon;
+    if (value >= ADJ_FORMAT) {
+        unsigned format = value - ADJ_FORMAT;
+        icon = format == FORMAT_GR ? m->gr_icon : m->root_film_icon_base + format;
+    } else if (value >= ADJ_MODE_CHOICE) icon = m->mode_icons[value - ADJ_MODE_CHOICE];
+    else if (value == ADJ_MODE) icon = m->mode_icons[border_mode(choice(m))];
+    else if (value == ADJ_BACK) icon = m->back_icon;
+    else icon = m->covers[value];
     void *item = LIST_ITEM(adj_list(controller), row);
     ADJ_ITEM_TEXT(item, 0);
-    ADJ_ITEM_ICON(item, m->covers[value]);
+    ADJ_ITEM_ICON(item, icon);
 }
 
-void fm_adj_confirm(void *controller, const FilmMenu *m) {
+static void adj_refresh(void *controller, unsigned row, const FilmMenu *m) {
+    m->runtime->adj_focus = row + 1;
+    ADJ_REFRESH(controller);
+}
+
+void fm_adj_reset(const FilmMenu *m) {
+    m->runtime->adj_page = 0;
+    m->runtime->adj_focus = adj_row(m, adj_default_choice(m, choice(m))) + 1;
+}
+
+unsigned fm_adj_restore_focus(void *controller, const FilmMenu *m) {
+    unsigned focus = m->runtime->adj_focus;
+    if (!focus) return 0;
+    m->runtime->adj_focus = 0;
+    LIST_FOCUS(adj_list(controller), focus - 1);
+    return 1;
+}
+
+unsigned fm_adj_confirm(void *controller, const FilmMenu *m) {
     unsigned value = adj_focused(controller, m);
-    if (value == UINT32_MAX) return;
-    if (value == 0) {
-        fm_set_root_mode(m, 0);
-        return;
+    if (value == UINT32_MAX) return 0;
+    if (value == ADJ_MODE || value >= ADJ_FORMAT) {
+        m->runtime->adj_page = value == ADJ_MODE ? ADJ_MODE_PAGE : value - ADJ_FORMAT + 1;
+        adj_refresh(controller, adj_row(m, adj_default_choice(m, choice(m))), m);
+        return 1;
     }
-    select_stock(choice(m), choice_format(value), choice_stock(value));
+    if (value == ADJ_BACK) {
+        unsigned page = m->runtime->adj_page;
+        unsigned parent = page == ADJ_MODE_PAGE ? ADJ_MODE : ADJ_FORMAT + page - 1;
+        m->runtime->adj_page = 0;
+        adj_refresh(controller, adj_row(m, parent), m);
+        return 1;
+    }
+    if (value >= ADJ_MODE_CHOICE)
+        set_border_mode(choice(m), value - ADJ_MODE_CHOICE);
+    else
+        select_stock(choice(m), choice_format(value), choice_stock(value));
+    return 0;
 }
 
 #define LIVE_SETTING_ROOT NATIVE(0x53750a58, void **(*)(void))
@@ -452,11 +558,13 @@ void fm_live_update(void *controller, const FilmLiveMenu *live, unsigned adj) {
     if (root && capture && live_scene() && !LIVE_IS_MOVIE(capture) && !current[0x46f] && !current[0x47a] &&
         (!live->look || (*live->look & 0x100ffu) != (0x10000u | live->hlg_style))) {
         FilmChoice selected = choice(live->menu);
-        if (!selected.apply_only) {
-            selection = active_choice(selected);
-            if (adj && LIVE_ADJ_FUNCTION(c, c[0x1fc]) == live->adj_function) {
-                unsigned focus = adj_focused(c, live->menu);
-                if (focus != UINT32_MAX) selection = focus;
+        if (!selected.apply_only) selection = active_choice(selected);
+        if (adj && LIVE_ADJ_FUNCTION(c, c[0x1fc]) == live->adj_function) {
+            unsigned focus = adj_focused(c, live->menu);
+            if (focus < ADJ_BACK) selection = focus;
+            if (focus >= ADJ_MODE_CHOICE && focus < ADJ_FORMAT) {
+                unsigned format = chosen_format(selected);
+                selection = focus == ADJ_MODE_CHOICE + BORDER_ON ? choice_id(format, selected.last[format]) : 0;
             }
         }
         if (selection) {
@@ -640,12 +748,6 @@ static unsigned picker_format(const FilmMenu *m) {
     return m->runtime->picker - 1;
 }
 
-static unsigned remembered_row(const FilmMenu *m, unsigned format, unsigned stock) {
-    for (unsigned row = 0; row < m->count[format]; ++row)
-        if (m->rows[format][row] == stock) return row;
-    return 0;
-}
-
 void fm_preview_refresh(PreviewController *c, const FilmMenu *m) {
     FilmChoice selected = choice(m);
     unsigned f = picker_format(m), count = m->count[f], chosen = remembered_row(m, f, selected.last[f]);
@@ -672,6 +774,7 @@ unsigned fm_preview_confirm(PreviewController *c, const FilmMenu *m) {
     if (row >= m->count[f]) return 0;
     FilmChoice selected = choice(m);
     unsigned previous = remembered_row(m, f, selected.last[f]);
+    selected.enabled = 1;
     select_stock(selected, f, m->rows[f][row]);
     ITEM_CHECK(LIST_ITEM(c->list, previous), 0);
     ITEM_CHECK(LIST_ITEM(c->list, row), 1);

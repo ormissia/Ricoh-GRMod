@@ -416,6 +416,11 @@ def check_previews(c, image, banks, roster, iconbin, swatches, shutdown_choice):
     return result
 
 
+def adj_choices(banks, roster):
+    film = [[2 * (roster.index(stock) + 1) + f for stock in bank] for f, bank in enumerate(banks)]
+    return [*film, list(range(0x101, 0x109))]
+
+
 def check_user_and_adj(image, banks, roster, manifest, iconbin):
     c = Camera(image)
     e = c.e
@@ -433,8 +438,11 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
         size, pixels = icon_pixels(image, iconbin, border_icon)
         assert size == (40, 40)
         assert pixels[(40 + 1) * 4:(40 + 2) * 4] == b"\x80\x80\x80\xff"
-    choices = [0, *(2 * (roster.index(stock) + 1) + f for f, bank in enumerate(banks) for stock in bank),
-               *range(0x101, 0x109)]
+    choices = adj_choices(banks, roster)
+    formats = [f for f, rows in enumerate(choices) if rows]
+    root_titles = ["边框模式", *(GAUGES[f] for f in formats)]
+    mode_titles = ["返回", "关闭", "开启", "开启但不展示边框"]
+    adj_list = LIST + 0x8000
 
     def word(address, value):
         e.mu.mem_write(address, struct.pack("<I", value))
@@ -443,16 +451,15 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
         return e.call(image.u32(table + 0x5c * fn + offset), (CONTROLLER, row))
 
     def adj_current():
-        return [value for row, value in enumerate(choices) if adj(border, 0x20, row)]
+        return [row for row in range(adj(border, 0x30)) if adj(border, 0x20, row)]
 
     def adj_icon(row):
+        item = e.call(0x5359468C, (adj_list, row))
         start = len(e.calls)
-        e.stubs[0x5359468C] = lambda: WIDGET
         adj(border, 0x18, row)
-        del e.stubs[0x5359468C]
         calls = e.calls[start:]
-        assert len(calls) == 2 and calls[0][:3] == ("adj-text", WIDGET, 0)
-        assert calls[1][:2] == ("adj-icon", WIDGET)
+        assert len(calls) == 2 and calls[0][:3] == ("adj-text", item, 0)
+        assert calls[1][:2] == ("adj-icon", item)
         return calls[1][2]
 
     model, delegate, vtable, defaults = 0x70220000, 0x70220100, 0x70220200, 0x70260000
@@ -469,7 +476,7 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
     for fn in (0x532AF890, 0x53240E20, 0x5325EB24, 0x532AE4FC, 0x532A2CF8):
         e.stubs[fn] = lambda: 0
     word(CONTROLLER + 0x1a8, candidates)
-    word(CONTROLLER + 0x1f8, LIST)
+    word(CONTROLLER + 0x1f8, adj_list)
     photo_ratio = 5
     word(CONTROLLER + 0x124, 0x02000000)
     key = EVENT + 0x300
@@ -481,63 +488,153 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
     assert [(v[0], v[2]) for v in e.calls] == [("post", 0x8a)]
     e.call(0x531D5530, (CONTROLLER, length - 1))  # Assign the combined function to slot 1.
     assert e.call(0x532A0DD4, (USER - 4,)) == border
-    assert adj(border, 0x30) == len(choices) and adj_current() == [0]
-    assert not adj(border, 0x20, len(choices))
-    assert adj_icon(0) == c.root_value_icon()
-    if iconbin is not None:
-        previews = [adj_icon(row) for row in range(1, len(choices))]
-        assert all(icon_pixels(image, iconbin, icon)[0] == (40, 40) for icon in previews)
-        assert len(set(previews[-len(GR_NAMES):])) == len(GR_NAMES)
-        covers = image.u32(c.k + 56)
-        assert previews == [image.u16(covers + 2 * value) for value in choices[1:]]
-    before = c.user_settings()
-    e.calls.clear()
-    adj(border, 0x28, 1)  # Moving the highlight keeps the applied border.
-    assert e.calls == [] and c.user_settings() == before
 
     header, detail, detail_ascii = WIDGET + 0x400, WIDGET + 0x600, WIDGET + 0x800
-    for offset, widget in zip((0x160, 0x164, 0x168), (header, detail, detail_ascii), strict=True):
+    for offset, widget in zip((0x160, 0x164, 0x168, 0x180), (header, detail, detail_ascii, WIDGET + 0xa00), strict=True):
         word(CONTROLLER + offset, widget)
     e.record[0x53596F7C] = "header-text"
     e.stubs[0x532415A0] = lambda: USER - 4
-    # Run the native enter and focus handlers with unrelated list/backing refreshes stubbed.
-    refresh = (0x531C07A4, 0x531C0CC8, 0x535AC854, 0x531BFA58, 0x531C0830, 0x531C0A14, 0x531C0EA0, 0x535AD6AC)
-    e.stubs.update(dict.fromkeys(refresh, lambda: 0))
-    expected_titles = ["关闭", *(f"{gauge}  {manifest[s]['stock']}" for gauge, bank in zip((135, 120), banks) for s in bank),
-                       *GR_NAMES]
-    for row, title in enumerate(expected_titles):
-        e.stubs[0x5359475C] = lambda row=row: row
-        e.calls.clear()
-        e.call(0x531C0F08 if row == 0 else 0x531C0ECC, (CONTROLLER,))
-        heading = [hdr.dm.text(image, 19, call[2]) for call in e.calls if call[:2] == ("header-text", header)]
-        assert heading == (["边框", title] if row == 0 else [title]), (row, heading, title)
-        assert c.user_settings() == before and c.api_call("fm_read") == 0
-    del e.record[0x53596F7C], e.stubs[0x532415A0]
-    for address in refresh:
-        del e.stubs[address]
 
-    confirms = [(0x531C1374, (CONTROLLER, key)), (0x531BD680, (CONTROLLER,))]
-    for (confirm, args), row in zip(confirms, (1, len(choices) - 1), strict=True):
-        e.stubs[0x5359475C] = lambda row=row: row
+    def allocate_rows():
+        address = e.heap[0]
+        e.heap[0] += (e.mu.reg_read(REGS[0]) + 15) & ~15
+        return address
+
+    def report_assert():
+        if not e.mu.reg_read(REGS[0]):
+            e.calls.append(("ASSERT", "ADJ list"))
+        return 0
+
+    e.stubs[ALLOC_ARRAY] = allocate_rows
+    e.stubs[0x53916D9C] = report_assert
+    # Use the real list allocation, drawing callbacks, focus and title refresh.
+    # Substitute rendering, animation and the UI bindings outside the list.
+    for fn in (0x53909204, 0x53915138, 0x539144EC, 0x534018A8, 0x535AD5F4, 0x53240F40,
+               0x53261A4C, 0x532617D0, 0x535AC854, 0x531C0830, 0x531C0EA0):
+        e.stubs[fn] = lambda: 0
+    word(0x600F0000, 360)  # Height passed on the stack to the native list constructor.
+    e.call(0x53595A40, (adj_list, 220, 60, 500))
+    e.call(0x531BDAC8, (CONTROLLER,))
+    assert not [v for v in e.calls if v[0] == "ASSERT"]
+    capacity = (e.u32(adj_list + 0xf8) - e.u32(adj_list + 0xf4)) // 4
+    assert capacity >= max(len(mode_titles), len(root_titles), *(1 + len(choices[f]) for f in formats))
+
+    def enter_adj():
+        word(CONTROLLER + 0x124, 0x02000000)
+        adj(border, 0x00)
+        e.call(0x531C0F08, (CONTROLLER,))
+
+    def focused():
+        return e.call(0x5359475C, (adj_list,))
+
+    def heading():
+        titles = [hdr.dm.text(image, 19, t[2]) for t in e.calls if t[:2] == ("header-text", header)]
+        return titles[-1]
+
+    def confirm(row, *, touch=False, closes=False):
+        e.call(0x53595378, (adj_list, row))
+        assert focused() == row
         e.calls.clear()
-        e.call(confirm, args)
-        assert [(v[0], v[2]) for v in e.calls] == [("post", 0x8a)]
-        assert c.api_call("fm_read") == choices[row] and adj_current() == [choices[row]]
-    e.stubs[0x5359475C] = lambda: 0
-    e.call(*confirms[0])
+        e.call(0x531BD680 if touch else 0x531C1374, (CONTROLLER,) if touch else (CONTROLLER, key))
+        assert [v[2] for v in e.calls if v[0] == "post"] == ([0x8a] if closes else [])
+        assert not [v for v in e.calls if v[0] == "ASSERT"]
+
+    def check_headings(titles):
+        assert e.byte(adj_list + 0x108) == adj(border, 0x30) == len(titles)
+        for row, title in enumerate(titles):
+            e.call(0x53595378, (adj_list, row))
+            e.calls.clear()
+            e.call(0x531C0ECC, (CONTROLLER,))
+            assert heading() == title, (row, heading(), title)
+
+    enter_adj()
+    assert focused() == 0 and adj_current() == [0]
+    assert not adj(border, 0x20, len(root_titles))
+    assert adj_icon(0) == 329
+    format_icon_base, gr_icon = (image.u32(c.k + offset) for offset in (76, 64))
+    assert [adj_icon(row) for row in range(1, len(root_titles))] == [
+        gr_icon if f == 2 else format_icon_base + f for f in formats]
+    before = c.user_settings()
+    adj(border, 0x28, 1)  # The native highlight setter does not commit the border.
+    check_headings(root_titles)
+    covers, back_icon = (image.u32(c.k + offset) for offset in (56, 88))
+    for root_row, f in enumerate(formats, 1):
+        confirm(root_row, touch=(f == 1))
+        assert focused() == 1
+        assert adj_current() == ([1] if c.api_call("fm_format") == f else [])
+        titles = GR_NAMES if f == 2 else [f"{GAUGES[f]}  {manifest[s]['stock']}" for s in banks[f]]
+        check_headings(["返回", *titles])
+        icons = [adj_icon(row) for row in range(len(titles) + 1)]
+        assert icons == [back_icon, *(image.u16(covers + 2*value) for value in choices[f])]
+        if iconbin is not None:
+            assert all(icon_pixels(image, iconbin, icon)[0] == (40, 40) for icon in icons)
+        confirm(0, touch=(f != 1))
+        assert focused() == root_row and heading() == GAUGES[f]
+        assert e.byte(adj_list + 0x108) == len(root_titles) and c.user_settings() == before
+
+    gr_row = 1 + formats.index(2)
+    confirm(gr_row)
+    confirm(len(GR_NAMES), touch=True, closes=True)
+    assert c.api_call("fm_read") == 0 and c.api_call("fm_format") == 2
+    enter_adj()
+    assert focused() == 0
+    confirm(0, touch=True)
+    assert focused() == 1 and adj_current() == [1]
+    check_headings(mode_titles)
+    hidden_icon = image.u32(c.k + 112)
+    assert [adj_icon(row) for row in range(4)] == [back_icon, 329, 330, hidden_icon]
+    if iconbin is not None:
+        assert icon_pixels(image, iconbin, hidden_icon)[0] == (40, 40) and hidden_icon not in (329, 330)
+    confirm(0)
+    assert focused() == 0 and heading() == "边框模式"
+    confirm(0)
+    confirm(2, closes=True)
+    assert c.api_call("fm_read") == 0x108 and not c.apply_only_marked()
+    enter_adj()
+    assert focused() == gr_row and adj_current() == [gr_row] and adj_icon(0) == 330
+    confirm(0)
+    assert focused() == 2 and adj_current() == [2]
+    confirm(3, closes=True)
+    assert c.apply_only_marked() and c.api_call("fm_read") == 0x108
+    enter_adj()
+    assert adj_icon(0) == hidden_icon
+    confirm(0)
+    assert focused() == 3 and adj_current() == [3]
+    confirm(0, touch=True)
+    confirm(gr_row, touch=True)
+    assert focused() == len(GR_NAMES) and adj_current() == [len(GR_NAMES)]
+    confirm(2, closes=True)
+    assert c.apply_only_marked() and c.api_call("fm_read") == 0x102
+    enter_adj()
+    for f in formats:
+        c.open(c.format_row(f))
+        c.choose(0)
+        assert c.apply_only_marked() and c.api_call("fm_read") == choices[f][0] and adj_icon(0) == hidden_icon
+    c.open(1)
+    assert not c.apply_only_marked() and c.api_call("fm_read") == 0x101
+    enter_adj()
+    confirm(gr_row)
+    e.call(0x53595378, (adj_list, len(GR_NAMES)))
+    e.call(0x531C1078, (CONTROLLER, 0))  # The slot remembers a row beyond the length of the root page.
+    adj(border, 0x08)
+    enter_adj()
+    assert e.byte(adj_list + 0x108) == len(root_titles) and focused() == gr_row
+    confirm(0)
+    confirm(1, closes=True)
+    enter_adj()
     assert c.api_call("fm_read") == 0 and adj_current() == [0]
-    del e.stubs[0x5359475C], e.record[0x5325EB24]
+    del e.record[0x5325EB24]
 
     counts = c.api_call("fm_counters")
     e.mu.mem_write(counts, struct.pack("<II", 88, 31))
     expected = []
-    formats = [f for f in range(2) if banks[f]]
+    film_formats = [f for f in formats if f != 2]
     widest_row = adj(photo_ratio, 0x30) - 1
     ratio_row = 0
     adj(photo_ratio, 0x28, ratio_row)
     # Slot 2 in a USER profile written with the former two-function border menu.
     e.mu.mem_write(USER - 4 + 0x921, bytes([border + 1]))
-    for f in formats:
+    for f in film_formats:
         ratio_row = widest_row if f == 0 else 0
         adj(photo_ratio, 0x28, ratio_row)
         c.open(c.format_row(f))
@@ -545,12 +642,12 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
         c.choose(row)
         stock = banks[f][row]
         selected = 2 * (roster.index(stock) + 1) + f
-        assert c.api_call("fm_read") == selected and adj_current() == [selected]
+        assert c.api_call("fm_read") == selected and adj_current() == [1 + formats.index(f)]
         expected.append((f, selected, ratio_row, False))
         e.call(0x533F75D8, (model, len(expected)-1))  # Save USER Mode BOX.
     c.open(c.format_row(2))
     c.choose(7)
-    assert c.api_call("fm_read") == 0x108 and adj_current() == [0x108]
+    assert c.api_call("fm_read") == 0x108 and adj_current() == [gr_row]
     expected.append((2, 0x108, ratio_row, False))
     e.call(0x533F75D8, (model, len(expected)-1))
     c.open(1)
@@ -566,7 +663,9 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
         e.call(0x533F7318, (model, dial, box))  # Assign BOX to U1/U2/U3.
         e.call(0x533F71B8, (model, dial))      # Turn the mode dial.
         f, selected, ratio_row, apply_only = expected[box]
-        assert c.api_call("fm_format") == f and c.api_call("fm_read") == selected and adj_current() == [selected]
+        assert c.api_call("fm_format") == f and c.api_call("fm_read") == selected
+        expected_row = 1 + formats.index(f) if selected else 0
+        assert adj_current() == [expected_row]
         assert c.apply_only_marked() == apply_only
         assert e.call(0x532A0DDC, (USER - 4,)) == 0
         assert adj(photo_ratio, 0x20, ratio_row)
@@ -777,8 +876,24 @@ def check_live_preview(image, banks, roster):
     aspect[0], function[0] = 0, native_function
     display(shot_update, live, 0x08000000)
 
-    variants = [0, *(2 * (roster.index(stock) + 1) + f for f, bank in enumerate(banks) for stock in bank),
-                *range(0x101, 0x109)]
+    variants = adj_choices(banks, roster)
+    formats = [f for f, rows in enumerate(variants) if rows]
+    e.stubs[0x531C0F08] = lambda: 0  # Real row rebuild is covered by check_user_and_adj.
+
+    def adj_focus(row):
+        e.mu.mem_write(LIST + 0x110, struct.pack("<H", row))
+
+    def enter_adj_page(f):
+        c.api_call("fm_adj_reset")
+        adj_focus(1 + formats.index(f))
+        assert e.call(c.api["fm_adj_confirm"], (adj, c.k)) == 1
+
+    def enter_mode_page(row):
+        c.api_call("fm_adj_reset")
+        adj_focus(0)
+        assert e.call(c.api["fm_adj_confirm"], (adj, c.k)) == 1
+        adj_focus(row)
+
     c.open(1)
     assert c.api_call("fm_read") == 0x101
     e.calls.clear()
@@ -792,35 +907,54 @@ def check_live_preview(image, banks, roster):
     e.call(c.api["fm_live_project"], (rect, config))
     assert e.call(c.api["fm_live_touch"], (point, config, 1)) == 1
     assert e.mu.mem_read(rect, 16) == native_rect and e.mu.mem_read(point, 8) == native_point
-    e.mu.mem_write(LIST + 0x110, struct.pack("<H", variants.index(0x101)))
+    enter_mode_page(3)
     display(adj_update, adj, 0x02000000)
     assert render(adj_root, adj) == blank
-    e.call(c.api["fm_adj_confirm"], (adj, c.k))
+    adj_focus(2)
+    display(adj_update, adj, 0x02000000)
+    assert render(adj_root, adj) != blank and c.apply_only_marked()
+    enter_adj_page(2)
+    adj_focus(2)
+    display(adj_update, adj, 0x02000000)
+    assert render(adj_root, adj) != blank and c.api_call("fm_read") == 0x101
+    assert e.call(c.api["fm_adj_confirm"], (adj, c.k)) == 0
+    assert c.api_call("fm_read") == 0x102 and c.apply_only_marked()
+    display(shot_update, live, 0x08000000)
+    assert render(root, live) == blank
+    c.open(1)
+    enter_adj_page(2)
+    adj_focus(1)
+    assert e.call(c.api["fm_adj_confirm"], (adj, c.k)) == 0
     assert c.user_settings() == before
     display(shot_update, live, 0x08000000)
     assert render(root, live) == normal
+    enter_mode_page(1)
+    display(adj_update, adj, 0x02000000)
+    assert render(adj_root, adj) == blank
     outputs = []
-    for row, selection in enumerate(variants):
-        e.mu.mem_write(LIST + 0x110, struct.pack("<H", row))
-        e.mu.mem_write(device + 0xaa, b"\x01")
-        display(adj_update, adj, 0x02000000)
-        preview = render(adj_root, adj)
-        assert (preview == blank) == (selection == 0), (row, hex(selection), e.calls[-6:])
-        assert c.user_settings() == before
-        if selection == 0x107:
-            copper = [(r, b) for r, _, b, _ in struct.iter_unpack("4B", preview) if r != b]
-            assert copper and all(r > b for r, b in copper)  # A format-5 buffer stores red first.
-        if selection and selection < 0x100:
-            e.mu.mem_write(direction_record + 0xd8, b"\x01")
+    for f in formats:
+        enter_adj_page(f)
+        for row, selection in enumerate(variants[f], 1):
+            adj_focus(row)
+            e.mu.mem_write(device + 0xaa, b"\x01")
             display(adj_update, adj, 0x02000000)
-            assert render(adj_root, adj) == preview
-            e.mu.mem_write(direction_record + 0xd8, b"\x00")
-        outputs.append(hashlib.sha256(preview).hexdigest())
+            preview = render(adj_root, adj)
+            assert preview != blank, (row, hex(selection), e.calls[-6:])
+            assert c.user_settings() == before
+            if selection == 0x107:
+                copper = [(r, b) for r, _, b, _ in struct.iter_unpack("4B", preview) if r != b]
+                assert copper and all(r > b for r, b in copper)  # A format-5 buffer stores red first.
+            if selection < 0x100:
+                e.mu.mem_write(direction_record + 0xd8, b"\x01")
+                display(adj_update, adj, 0x02000000)
+                assert render(adj_root, adj) == preview
+                e.mu.mem_write(direction_record + 0xd8, b"\x00")
+            outputs.append(hashlib.sha256(preview).hexdigest())
     assert len(set(outputs[-8:])) == 8
     display(shot_update, live, 0x08000000)
     assert render(root, live) == normal  # Leaving ADJ without OK keeps the committed style.
     e.call(c.api["fm_adj_confirm"], (adj, c.k))
-    assert c.api_call("fm_read") == variants[-1]
+    assert c.api_call("fm_read") == variants[2][-1]
     display(shot_update, live, 0x08000000)
     assert hashlib.sha256(render(root, live)).hexdigest() == outputs[-1]
     function[0] = 0  # A different ADJ function may have its own selected row.
@@ -889,7 +1023,7 @@ def check_live_preview(image, banks, roster):
     fit = image.u32(config + 12)
     gauge_styles = [2 * (roster.index(bank[0]) + 1) + f for f, bank in enumerate(banks) if bank]
     for name, input_size, scale, selected in configurations:
-        for style in [*gauge_styles, *variants[-8:]]:
+        for style in [*gauge_styles, *variants[2]]:
             for orientation in range(4 if style >= 0x101 else 1):
                 e.mu.mem_write(fit_input, struct.pack("<16I", *input_size, *scale,
                                                      stride, height, style, orientation, *selected, fit_output, 0))
@@ -1083,6 +1217,7 @@ def verify(image_path, manifest_path, picks, icon_path=None, swatches=None, shut
         "off_one_confirmation": True,
         "user_box_and_dial_recall": True,
         "adj_assignment_and_selection": True,
+        "adj_mode_and_style_are_independent": True,
         "focus_only_keeps_setting": True,
         "live_preview_follows_focus_and_committed_choice": True,
         "oem_poweroff_chain": True,
