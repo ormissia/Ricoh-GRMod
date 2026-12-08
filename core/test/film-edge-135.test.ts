@@ -102,10 +102,25 @@ it('shows the cover for the selected gauge in the camera picker', () => {
   expect(filmEdgeCoverIndex(fuji400, false)).not.toBe(filmEdgeCoverIndex(0, false));
   expect(filmEdgeCoverIndex(fuji400, true)).toBe(filmEdgeCoverIndex(fuji400, false));
   expect(filmEdgeCoverIndex(astia, true)).toBe(filmEdgeCoverIndex(0, true));
-  const icons = [false, true].map(medium => filmEdgeFormatRgba(medium));
-  for (const icon of icons) expect(icon).toHaveLength(FILM_FORMAT_ICON_WIDTH * FILM_ROW_ICON_SIZE * 4);
-  expect(Buffer.from(icons[0]).equals(icons[1])).toBe(false);
   expect(filmEdgeCoverRgba(filmEdgeCoverIndex(portra, true), true)).toHaveLength(FILM_ROW_ICON_SIZE ** 2 * 4);
+});
+
+it.each([[false, 6, 33], [true, 9, 30]] as const)('shares the unnumbered format icon with missing covers (120 = %s)', (medium, left, right) => {
+  const icon = filmEdgeFormatRgba(medium);
+  const rowCover = filmEdgeCoverRgba(filmEdgeCoverIndex(0, medium), true);
+  const stride = FILM_FORMAT_ICON_WIDTH * 4, rowStride = FILM_ROW_ICON_SIZE * 4;
+  expect(icon).toHaveLength(stride * FILM_ROW_ICON_SIZE);
+  const columns = new Set<number>();
+  const pixels = new DataView(icon.buffer, icon.byteOffset, icon.byteLength);
+  for (let y = 0; y < FILM_ROW_ICON_SIZE; y++) {
+    expect(icon.subarray(y * stride, y * stride + rowStride)).toEqual(rowCover.subarray(y * rowStride, (y + 1) * rowStride));
+    for (let x = 0; x < FILM_FORMAT_ICON_WIDTH; x++) {
+      const index = y * stride + x * 4;
+      if (icon[index + 3]) columns.add(x);
+      if (y >= 14 && y <= 26 && x >= 11 && x <= 28) expect(pixels.getUint32(index)).toBe(0xf6f5f0ff);
+    }
+  }
+  expect([Math.min(...columns), Math.max(...columns)]).toEqual([left, right]);
 });
 
 it.each([['unknown'], ['kodak_portra_endura'], [three[0], three[0]], new Array(122).fill(three[0])])(

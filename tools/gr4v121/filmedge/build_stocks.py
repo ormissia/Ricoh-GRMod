@@ -159,54 +159,31 @@ export function filmEdgePreviewRgba(index: number): Uint8Array {
     (destination / "filmedge-previews.ts").write_text("\n".join(output))
 
 
-def generic_cover(medium):
+def format_icon(medium):
     from PIL import Image, ImageDraw
-
-    icon = Image.new("RGBA", (COVER_SIZE, COVER_SIZE))
-    draw = ImageDraw.Draw(icon)
-    rim, body, paper = "#d6d6d6", "#454545", "#a6a6a6"
-    if medium:
-        draw.rounded_rectangle((16, 9, 47, 54), 5, fill=body, outline=rim, width=2)
-        draw.rectangle((17, 23, 46, 39), fill=paper)
-        for y in (6, 53):
-            draw.rounded_rectangle((14, y, 49, y + 5), 2, fill=rim)
-    else:
-        draw.rounded_rectangle((30, 21, 56, 49), 3, fill=paper)
-        for x in (40, 47):
-            for y in (24, 43):
-                draw.rectangle((x, y, x + 3, y + 2), fill=body)
-        draw.rounded_rectangle((8, 10, 36, 54), 5, fill=body, outline=rim, width=2)
-        draw.rectangle((10, 24, 34, 39), fill=paper)
-        draw.rectangle((16, 5, 28, 10), fill=rim)
-    return icon.tobytes()
-
-
-def format_icon(medium, labeled=True):
-    from PIL import Image, ImageDraw, ImageFont
 
     icon = Image.new("RGBA", (FORMAT_ICON_WIDTH, ROW_ICON_SIZE))
     draw = ImageDraw.Draw(icon)
     rim, body, label = "#dedede", "#373737", "#f6f5f0"
     if medium:
-        draw.rounded_rectangle((7, 5, 32, 34), radius=4, fill=body, outline=rim)
+        draw.rounded_rectangle((11, 5, 28, 34), radius=4, fill=body, outline=rim)
         for y in (2, 32):
-            draw.rounded_rectangle((5, y, 34, y + 4), radius=2, fill=rim)
-        band, number = (7, 11, 32, 28), "120"
+            draw.rounded_rectangle((9, y, 30, y + 4), radius=2, fill=rim)
+        band = (11, 11, 28, 28)
     else:
         draw.rectangle((14, 2, 25, 7), fill=rim)
         draw.rounded_rectangle((6, 6, 33, 36), radius=4, fill=body, outline=rim)
-        band, number = (6, 13, 33, 30), "135"
+        band = (6, 13, 33, 30)
     draw.rectangle(band, fill=label)
-    if labeled:
-        draw.text(((band[0] + band[2]) // 2, (band[1] + band[3]) // 2), number,
-                  font=ImageFont.load_default(size=16), fill="#171717", anchor="mm")
-    return icon.tobytes()
+    return icon
 
 
 def package_covers(destination, stocks):
     from PIL import Image, ImageOps
 
-    covers = [generic_cover(False), generic_cover(True)]
+    formats = [format_icon(medium) for medium in (False, True)]
+    fallback_rows = [icon.crop((0, 0, ROW_ICON_SIZE, ROW_ICON_SIZE)) for icon in formats]
+    covers = [icon.resize((COVER_SIZE, COVER_SIZE), Image.Resampling.LANCZOS) for icon in fallback_rows]
     by_path = {}
 
     def add_cover(path):
@@ -218,7 +195,7 @@ def package_covers(destination, stocks):
             icon = Image.new("RGBA", (COVER_SIZE, COVER_SIZE))
             icon.paste(art, ((COVER_SIZE - art.width) // 2, (COVER_SIZE - art.height) // 2))
             by_path[path] = len(covers)
-            covers.append(icon.tobytes())
+            covers.append(icon)
         return by_path[path]
 
     small_indices, medium_indices = [], []
@@ -232,13 +209,12 @@ def package_covers(destination, stocks):
               f"export const FILM_COVER_SIZE = {COVER_SIZE};",
               f"export const FILM_ROW_ICON_SIZE = {ROW_ICON_SIZE};",
               f"export const FILM_FORMAT_ICON_WIDTH = {FORMAT_ICON_WIDTH};"]
-    row_covers = (Image.frombytes("RGBA", (COVER_SIZE, COVER_SIZE), rgba)
-                  .resize((ROW_ICON_SIZE, ROW_ICON_SIZE), Image.Resampling.LANCZOS).tobytes() for rgba in covers)
-    formats = tuple(format_icon(medium, labeled) for labeled in (True, False) for medium in (False, True))
+    row_covers = fallback_rows + [icon.resize((ROW_ICON_SIZE, ROW_ICON_SIZE), Image.Resampling.LANCZOS)
+                                  for icon in covers[len(fallback_rows):]]
     for key, images in (("covers", covers), ("rowCovers", row_covers), ("formats", formats)):
         output.append(f"const {key}: readonly string[] = [")
-        for rgba in images:
-            output.append(f'  "{base64.b64encode(zlib.compress(rgba, 9)).decode()}",')
+        for image in images:
+            output.append(f'  "{base64.b64encode(zlib.compress(image.tobytes(), 9)).decode()}",')
         output.append("];")
     output.extend([f"const covers135: readonly number[] = {json.dumps(small_indices)};",
                    f"const covers120: readonly number[] = {json.dumps(medium_indices)};", """
@@ -254,8 +230,8 @@ export function filmEdgeCoverRgba(index: number, row = false): Uint8Array {
   return unpack((row ? rowCovers : covers)[index]);
 }
 
-export function filmEdgeFormatRgba(medium: boolean, labeled = true): Uint8Array {
-  return unpack(formats[Number(medium) + (labeled ? 0 : 2)]);
+export function filmEdgeFormatRgba(medium: boolean): Uint8Array {
+  return unpack(formats[Number(medium)]);
 }
 """])
     (destination / "filmedge-covers.ts").write_text("\n".join(output))

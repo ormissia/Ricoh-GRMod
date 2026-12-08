@@ -2643,7 +2643,7 @@ diff --git a/core/src/fw/gr4v120/aspect/filmedge-menu.ts b/core/src/fw/gr4v120/a
 new file mode 100644
 --- /dev/null
 +++ b/core/src/fw/gr4v120/aspect/filmedge-menu.ts
-@@ -0,0 +1,375 @@
+@@ -0,0 +1,371 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +import { FILMEDGE_CATALOG } from '../../gr4v121/aspect/filmedge-catalog';
 +import { FILMEDGE_FORMAT_NAMES, GR_BORDER_STYLES, filmEdgeLists } from '../../gr4v121/aspect/filmedge-selection';
@@ -2663,31 +2663,30 @@ new file mode 100644
 +import { BATTERY_ICON_ID } from './battery';
 +import { addMenuIcons } from './viewmenu';
 +import {
-+  ICON_OFF, ICON_ON, SUBMENU_CONTROLLER_ID, TEXT_OFF, TEXT_ON,
-+  addSubmenuRecord, hookControllerFactory, installTexts, submenuTemplate, type StillLine,
++  ICON_OFF, ICON_ON, LIST_CONTROLLER_ID, SUBMENU_CONTROLLER_ID, TEXT_OFF, TEXT_ON,
++  addListRecords, addSubmenuRecord, hookControllerFactory, installTexts, listTemplate, submenuTemplate, type StillLine,
 +} from './datestamp-menu';
 +
 +export const FILMEDGE_MENU_ID = 0x02000200;
-+const OFF_ID = FILMEDGE_MENU_ID + 1;
-+const APPLY_ONLY_ID = FILMEDGE_MENU_ID + 2;
++const MODE_ID = FILMEDGE_MENU_ID + 1;
 +const FIRST_STOCK_MENU = FILMEDGE_MENU_ID + 16;
 +const TITLE = 1100;
 +const FORMAT_TITLE = TITLE + FILMEDGE_CATALOG.length + 1;
 +const GR_FORMAT = 2;
 +const GR_SELECTION = 0x100;
-+const APPLY_ONLY_TITLE = FORMAT_TITLE + GR_FORMAT + GR_BORDER_STYLES.length + 1;
-+const ADJ_BACK_TITLE = APPLY_ONLY_TITLE + 1;
-+const ADJ_MODE_TITLE = ADJ_BACK_TITLE + 1;
-+const ADJ_HIDE_TITLE = ADJ_MODE_TITLE + 1;
++const MODE_TITLE = FORMAT_TITLE + GR_FORMAT + GR_BORDER_STYLES.length + 1;
++const HIDDEN_TITLE = MODE_TITLE + 1;
++const ADJ_BACK_TITLE = HIDDEN_TITLE + 1;
 +// Above the Modern skin's 66 contiguous slots and below the end of the native icon catalog.
 +const FORMAT_ICON = 1216;
 +const COVER_ICON = FORMAT_ICON + 2;
 +const GR_FORMAT_ICON = 1260;
 +const GR_STYLE_ICON = GR_FORMAT_ICON + 1;
 +const ADJ_BORDER_ICON = GR_STYLE_ICON + GR_BORDER_STYLES.length;
-+const ROOT_FILM_FORMAT_ICON = ADJ_BORDER_ICON + 1;
-+const ADJ_BACK_ICON = ROOT_FILM_FORMAT_ICON + 2;
-+const ADJ_HIDE_ICON = ADJ_BACK_ICON + 1;
++const ADJ_BACK_ICON = ADJ_BORDER_ICON + 1;
++const HIDDEN_ICON = ADJ_BACK_ICON + 1;
++const MODE_TITLES = [TEXT_OFF, TEXT_ON, HIDDEN_TITLE];
++const MODE_ICONS = [ICON_OFF, ICON_ON, HIDDEN_ICON];
 +const NAMES = [
 +  'Okraj filmu', 'Filmkant', 'Film Border', 'Filmin reunus', 'Bordure de film', 'Filmrand', 'Περιθώριο φιλμ',
 +  'Filmszegély', 'Bordo pellicola', 'フィルム枠', '필름 테두리', 'Filmrand', 'Ramka filmu', 'Borda do filme',
@@ -2716,17 +2715,16 @@ new file mode 100644
 +  const supported = patch.append(membership, 4);
 +  // The final installer fills the state pointer's RAM address after the other features reserve their storage.
 +  const context = patch.append(u32le([0, ...banks, ...rows.map((list) => list.length), supported,
-+    0, 0, 0, TITLE, FORMAT_TITLE, FORMAT_TITLE + GR_FORMAT, covers, FORMAT_ICON, GR_FORMAT_ICON, ICON_ON, 0,
-+    ROOT_FILM_FORMAT_ICON, ADJ_MODE_TITLE, ADJ_BACK_TITLE, ADJ_BACK_ICON,
-+    TEXT_OFF, TEXT_ON, ADJ_HIDE_TITLE, ICON_OFF, ICON_ON, ADJ_HIDE_ICON]), 4);
++    0, 0, 0, TITLE, FORMAT_TITLE, FORMAT_TITLE + GR_FORMAT, covers, FORMAT_ICON, GR_FORMAT_ICON, MODE_TITLE, 0,
++    ADJ_BACK_TITLE, ADJ_BACK_ICON, ...MODE_TITLES, ...MODE_ICONS]), 4);
 +  const code = patch.append(Uint8Array.from(atob(FILM_MENU_CODE), (s) => s.charCodeAt(0)), 16);
 +  const callback = (name: keyof typeof FILM_MENU_EXPORTS) =>
 +    arm(patch, `${load('r0', context)}; b #${code + FILM_MENU_EXPORTS[name]}`);
 +  const read = callback('fm_read'), counters = callback('fm_counters');
-+  const setRootMode = callback('fm_set_root_mode'), save = callback('fm_save');
++  const save = callback('fm_save');
 +  const draw = arm(patch, `mov r0, r1; ${load('r1', context)}; b #${code + FILM_MENU_EXPORTS.fm_top_draw}`);
 +  const line: StillLine = { id: FILMEDGE_MENU_ID, after: null, draw, hdfOnly: true };
-+  return { choices, grOrder, formats, rows, context, code, read, counters, setRootMode, save, line };
++  return { choices, grOrder, formats, rows, context, code, read, counters, save, line };
 +}
 +
 +type FilmMenu = ReturnType<typeof filmEdgeMenu>;
@@ -2758,7 +2756,7 @@ new file mode 100644
 +  return pixels;
 +}
 +
-+function adjHiddenBorderIcon(): Uint8Array {
++function hiddenBorderIcon(): Uint8Array {
 +  const pixels = grBorderRgba(GR_BORDER_ICON);
 +  for (let y = 7; y <= 32; y++) {
 +    const x = 39 - y;
@@ -2780,10 +2778,6 @@ new file mode 100644
 +  };
 +  const grLogos = GR_BORDER_ICONS.map((item) =>
 +    ({ width: FILM_ROW_ICON_SIZE, height: FILM_ROW_ICON_SIZE, rgba: grBorderRgba(item) }));
-+  const formatImages = new Map(m.formats.map(format => [format, {
-+    width: FILM_FORMAT_ICON_WIDTH, height: FILM_ROW_ICON_SIZE,
-+    rgba: format === GR_FORMAT ? grBorderRgba(GR_BORDER_FORMAT_ICON) : filmEdgeFormatRgba(format === 1),
-+  }]));
 +  const grPreviews: ReturnType<typeof pairedIcon>[] = [];
 +  m.rows.forEach((choices, format) => {
 +    if (!choices.length) return;
@@ -2806,23 +2800,21 @@ new file mode 100644
 +    });
 +    p.setWord(m.context + 32 + 4 * format, p.append(u16le(ids), 4), 'border preview icons in row order');
 +  });
-+  const rowIcons = [...formatImages].map(([format, image]) =>
-+    ({ id: formatIconId(format), w: image.width, h: image.height, px: image.rgba }));
-+  for (const format of m.formats) {
-+    if (format !== GR_FORMAT) rowIcons.push({ id: ROOT_FILM_FORMAT_ICON + format,
-+      w: FILM_FORMAT_ICON_WIDTH, h: FILM_ROW_ICON_SIZE, px: filmEdgeFormatRgba(format === 1, false) });
-+  }
++  const rowIcons = m.formats.map((format) => ({
++    id: formatIconId(format), w: FILM_FORMAT_ICON_WIDTH, h: FILM_ROW_ICON_SIZE,
++    px: format === GR_FORMAT ? grBorderRgba(GR_BORDER_FORMAT_ICON) : filmEdgeFormatRgba(format === 1),
++  }));
 +  for (const cover of covers) {
 +    const id = COVER_ICON + cover;
 +    if (id >= GR_FORMAT_ICON) throw new FirmwareError('no-space', 'No icon slot for the film stock cover');
 +    rowIcons.push({ id, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: filmEdgeCoverRgba(cover, true) });
 +  }
 +  const grIcons = grLogos.map(({ width: w, height: h, rgba: px }, i) => ({ id: GR_STYLE_ICON + i, w, h, px }));
-+  if (ICON_CATALOG + (ADJ_HIDE_ICON + 1) * 4 > TEXT_CATALOG)
++  if (ICON_CATALOG + (HIDDEN_ICON + 1) * 4 > TEXT_CATALOG)
 +    throw new FirmwareError('no-space', 'No icon slots for the border menu');
 +  rowIcons.push({ id: ADJ_BORDER_ICON, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: grBorderRgba(GR_BORDER_ICON) });
 +  rowIcons.push({ id: ADJ_BACK_ICON, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: adjBackIcon() });
-+  rowIcons.push({ id: ADJ_HIDE_ICON, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: adjHiddenBorderIcon() });
++  rowIcons.push({ id: HIDDEN_ICON, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: hiddenBorderIcon() });
 +  return addMenuIcons(p, iconbin, [...images.values(), ...grPreviews, ...rowIcons, ...grIcons]);
 +}
 +
@@ -2880,6 +2872,8 @@ new file mode 100644
 +
 +  hookControllerFactory(p, `${load('ip', FILMEDGE_MENU_ID)}; cmp r1, ip
 +    movweq r1, #${SUBMENU_CONTROLLER_ID & 65535}; movteq r1, #${SUBMENU_CONTROLLER_ID >>> 16}; beq prior
++    ${load('ip', MODE_ID)}; cmp r1, ip
++    movweq r1, #${LIST_CONTROLLER_ID & 65535}; movteq r1, #${LIST_CONTROLLER_ID >>> 16}; beq prior
 +    ${load('ip', FIRST_STOCK_MENU)}; sub ip, r1, ip; ${pickerRange('ip', 'other')}
 +    add ip, ip, #1; ${load('r1', endScreen)}; b mode
 +    other: ${load('ip', endScreen)}; cmp r1, ip; beq original
@@ -2888,19 +2882,30 @@ new file mode 100644
 +    mode: ${load('r3', m.context)}; ldr r3, [r3]; str ip, [r3, #4]; b prior`, 'film border controllers');
 +}
 +
++function installBorderModeList(p: Patch, m: FilmMenu): void {
++  const record = listTemplate(p), list = new DataView(record.buffer);
++  const context = load('r0', m.context);
++  list.setUint16(4, MODE_TITLE, true);
++  list.setUint32(0x0c, arm(p, `mov r0, #${MODE_TITLES.length}; bx lr`), true);
++  list.setUint32(0x14, arm(p, `mov r0, r1; mov r1, r2; ${load('r2', m.context)}; b #${m.code + FILM_MENU_EXPORTS.fm_mode_draw}`), true);
++  list.setUint32(0x24, arm(p, `${context}; b #${m.code + FILM_MENU_EXPORTS.fm_mode_set}`), true);
++  list.setUint32(0x2c, arm(p, `${context}; b #${m.code + FILM_MENU_EXPORTS.fm_mode_current}`), true);
++  for (const off of [0x10, 0x18, 0x28, 0x30]) list.setUint32(off, 0, true);
++  addListRecords(p, [{ id: MODE_ID, record }], 'film border mode');
++}
++
 +export function installFilmEdgeMenu(p: Patch, m: FilmMenu, iconbin: Uint8Array): Uint8Array {
 +  const labels = [
 +    { id: TITLE, names: NAMES },
 +    ...m.formats.map((f) => ({ id: FORMAT_TITLE + f, names: FILMEDGE_FORMAT_NAMES[f] })),
 +    ...m.choices.map((id) => ({ id: TITLE + id, names: FILMEDGE_CATALOG[id - 1].name })),
 +    ...GR_BORDER_STYLES.map((preset, i) => ({ id: FORMAT_TITLE + GR_FORMAT + i + 1, names: borderNames(preset) })),
-+    { id: APPLY_ONLY_TITLE, names: borderNames(['Apply, Hide in Live View', '应用但不展示边框', '套用但不顯示邊框']) },
++    { id: MODE_TITLE, names: borderNames(['Border Mode', '边框模式', '邊框模式']) },
++    { id: HIDDEN_TITLE, names: borderNames(['On, Hide in Live View', '开启但不展示边框', '開啟但不顯示邊框']) },
 +    { id: ADJ_BACK_TITLE, names: borderNames(['Back', '返回', '返回']) },
-+    { id: ADJ_MODE_TITLE, names: borderNames(['Border Mode', '边框模式', '邊框模式']) },
-+    { id: ADJ_HIDE_TITLE, names: borderNames(['On, Hide in Live View', '开启但不展示边框', '開啟但不顯示邊框']) },
 +  ];
 +  const adjTitles = new Array<number>(GR_SELECTION + GR_BORDER_STYLES.length + 1).fill(TEXT_OFF);
-+  let title = ADJ_HIDE_TITLE + 1;
++  let title = ADJ_BACK_TITLE + 1;
 +  for (const f of m.formats) for (const choice of m.rows[f]) {
 +    if (f === GR_FORMAT) {
 +      adjTitles[GR_SELECTION + choice] = FORMAT_TITLE + GR_FORMAT + choice;
@@ -2914,11 +2919,11 @@ new file mode 100644
 +  installTexts(p, labels);
 +  const icons = addBorderPreviews(p, iconbin, m);
 +  installBorderPreview(p, m);
++  installBorderModeList(p, m);
 +
-+  const applyOnlyDraw = arm(p, `mov r0, r1; ${load('r1', m.context)}; b #${m.code + FILM_MENU_EXPORTS.fm_apply_only_draw}`);
 +  const rootRows = [
-+    [TEXT_OFF, OFF_ID, 0],
-+    [APPLY_ONLY_TITLE, APPLY_ONLY_ID, applyOnlyDraw],
++    [MODE_TITLE, MODE_ID,
++      arm(p, `mov r0, r1; ${load('r1', m.context)}; b #${m.code + FILM_MENU_EXPORTS.fm_mode_icon}`)],
 +    ...m.formats.map((f) => [FORMAT_TITLE + f, FIRST_STOCK_MENU + f,
 +      arm(p, `mov r0, r1; ${load('r1', m.context)}; mov r2, #${f}; b #${m.code + FILM_MENU_EXPORTS.fm_sub_draw}`)]),
 +  ];
@@ -2933,15 +2938,6 @@ new file mode 100644
 +    root.setUint32(0x40 + 8 * i, 0, true);
 +  });
 +  addSubmenuRecord(p, FILMEDGE_MENU_ID, sub, 'film border options');
-+
-+  // Native OK and touch converge here with (controller, destination, current menu).
-+  const open = 0x531e417c, navigate = 0x5318408c, redrawRoot = 0x531e4478;
-+  expectWord(p, open, branchWord(open, navigate));
-+  const action = arm(p, `${load('ip', FILMEDGE_MENU_ID)}; cmp r2, ip; bne #${navigate}
-+    sub ip, r1, ip; sub ip, ip, #1; cmp ip, #1; bhi #${navigate}
-+    push {r4, lr}; mov r4, r0; mov r1, ip; bl #${m.setRootMode}
-+    mov r0, r4; pop {r4, lr}; b #${redrawRoot}`);
-+  p.setWord(open, branchWord(open, action), 'film border: confirm Off or Apply Only directly');
 +
 +  installFilmCounterStore(p, m);
 +  return icons;

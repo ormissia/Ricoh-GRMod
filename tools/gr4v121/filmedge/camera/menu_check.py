@@ -19,8 +19,10 @@ spec = importlib.util.spec_from_file_location(
 )
 hdr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hdr)
-ROOT, OFF, APPLY_ONLY = 0x02000200, 0x02000201, 0x02000202
+ROOT, MODE = 0x02000200, 0x02000201
 STOCK_MENUS = (0x02000210, 0x02000211, 0x02000212)
+MODE_OFF, MODE_ON, MODE_HIDDEN = range(3)
+MODE_TITLES = ["关闭", "开启", "开启但不展示边框"]
 GAUGES = ("135", "120", "GR")
 GR_NAMES = ["左侧铭牌", "居中铭牌", "白框字标", "底栏字标", "字标与曝光", "曝光叠印", "深灰铜字", "节日叠印"]
 CONTROLLER, WIDGET = 0x70000000, 0x70100000
@@ -125,7 +127,6 @@ class Camera:
             {
                 0x5359E9D4: "list-text",
                 0x5318408C: "navigate",
-                0x531E4478: "redraw-root",
                 0x535A6DDC: "sub-value",
             }
         )
@@ -140,6 +141,11 @@ class Camera:
         index = e.byte(CONTROLLER + 0x174)
         assert index != 0xee
         self.root = image.movw_movt(*hdr.SUB_SITE) + 0x64 * index
+        e.mu.mem_write(CONTROLLER + 0x1a4, b"\xee")
+        e.call(hdr.LIST_SET_CURRENT, (CONTROLLER, MODE))
+        index = e.byte(CONTROLLER + 0x1a4)
+        assert index != 0xee
+        self.mode_record = image.movw_movt(*hdr.SELECT_SITE) + 0x4c * index
         self.top_draw = still_rows(image, 1)[ROOT]
         self.k = image.movw_movt(self.top_draw + 4, self.top_draw + 8)
         assert branch(image, self.top_draw + 12) == self.api["fm_top_draw"]
@@ -186,6 +192,9 @@ class Camera:
         value = int.from_bytes(e.mu.mem_read(widget + 0xea, 2), "little")
         return rect, value, e.byte(widget + 0x9e)
 
+    def format_icon(self, format_index):
+        return self.image.u32(self.k + 64) if format_index == 2 else self.image.u32(self.k + 60) + format_index
+
     def root_value_icon(self):
         self.init_menu_rows()
         e = self.e
@@ -197,7 +206,7 @@ class Camera:
         assert all(not self.cell(TOP_ROW, offset)[2] for offset in (0xf0, 0xfc, 0x104))
         assert all(call[0] != "row-ascii" for call in e.calls)
         if choice:
-            format_id = self.image.u32(self.k + 64) if choice >= 0x101 else self.image.u32(self.k + 76) + (choice & 1)
+            format_id = self.format_icon(2 if choice >= 0x101 else choice & 1)
             assert self.cell(TOP_ROW, 0xf4) == ((440, 10, 44, 40), format_id, 1)
             right_rect, right_icon, right_visible = self.cell(TOP_ROW, 0xf8)
             assert right_rect == (484, 10, 96, 40) and right_visible
@@ -218,10 +227,21 @@ class Camera:
         e.call(draw, (CONTROLLER, SUB_ROW))
         return title_id
 
-    def apply_only_marked(self):
-        self.draw_sub_row(1)
+    def mode_icon(self):
+        self.draw_sub_row(0)
         _, icon, visible = self.cell(SUB_ROW, 0xf0)
-        return bool(visible and icon == 330)
+        assert visible
+        return icon
+
+    def mode(self):
+        current = self.image.u32(self.mode_record + 0x2c)
+        marked = [i for i in range(len(MODE_TITLES)) if self.e.call(current, (CONTROLLER, i))]
+        assert len(marked) == 1
+        return marked[0]
+
+    def select_mode(self, mode):
+        assert self.open(0) == MODE
+        self.e.call(self.image.u32(self.mode_record + 0x24), (CONTROLLER, mode))
 
     def sub_icons(self, format_index):
         title_id = self.draw_sub_row(self.format_row(format_index))
@@ -264,14 +284,10 @@ class Camera:
         self.e.calls.clear()
         self.e.call(0x531E40FC, (CONTROLLER,))
         destination = self.image.u32(self.root + 0x14 + 4*row)
-        if destination in (OFF, APPLY_ONLY):
-            assert not [c for c in self.e.calls if c[0] == "navigate"]
-            assert [c[:2] for c in self.e.calls if c[0] == "redraw-root"] == [
-                ("redraw-root", CONTROLLER)
-            ]
-        else:
-            assert ("navigate", CONTROLLER, destination, ROOT) in self.e.calls
+        assert ("navigate", CONTROLLER, destination, ROOT) in self.e.calls
+        if destination in STOCK_MENUS:
             self.enter_picker(destination)
+        return destination
 
     def enter_picker(self, cid):
         e = self.e
@@ -346,6 +362,8 @@ class Camera:
 
 def check_previews(c, image, banks, roster, iconbin, swatches, shutdown_choice):
     result = {}
+    if any(banks):
+        c.select_mode(MODE_ON)
     for f, stocks in enumerate(banks):
         if not stocks:
             continue
@@ -441,7 +459,7 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
     choices = adj_choices(banks, roster)
     formats = [f for f, rows in enumerate(choices) if rows]
     root_titles = ["边框模式", *(GAUGES[f] for f in formats)]
-    mode_titles = ["返回", "关闭", "开启", "开启但不展示边框"]
+    mode_titles = ["返回", *MODE_TITLES]
     adj_list = LIST + 0x8000
 
     def word(address, value):
@@ -551,13 +569,11 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
     assert focused() == 0 and adj_current() == [0]
     assert not adj(border, 0x20, len(root_titles))
     assert adj_icon(0) == 329
-    format_icon_base, gr_icon = (image.u32(c.k + offset) for offset in (76, 64))
-    assert [adj_icon(row) for row in range(1, len(root_titles))] == [
-        gr_icon if f == 2 else format_icon_base + f for f in formats]
+    assert [adj_icon(row) for row in range(1, len(root_titles))] == [c.format_icon(f) for f in formats]
     before = c.user_settings()
     adj(border, 0x28, 1)  # The native highlight setter does not commit the border.
     check_headings(root_titles)
-    covers, back_icon = (image.u32(c.k + offset) for offset in (56, 88))
+    covers, back_icon = (image.u32(c.k + offset) for offset in (56, 80))
     for root_row, f in enumerate(formats, 1):
         confirm(root_row, touch=(f == 1))
         assert focused() == 1
@@ -581,7 +597,7 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
     confirm(0, touch=True)
     assert focused() == 1 and adj_current() == [1]
     check_headings(mode_titles)
-    hidden_icon = image.u32(c.k + 112)
+    hidden_icon = image.u32(c.k + 104)
     assert [adj_icon(row) for row in range(4)] == [back_icon, 329, 330, hidden_icon]
     if iconbin is not None:
         assert icon_pixels(image, iconbin, hidden_icon)[0] == (40, 40) and hidden_icon not in (329, 330)
@@ -589,13 +605,13 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
     assert focused() == 0 and heading() == "边框模式"
     confirm(0)
     confirm(2, closes=True)
-    assert c.api_call("fm_read") == 0x108 and not c.apply_only_marked()
+    assert c.api_call("fm_read") == 0x108 and c.mode() == MODE_ON
     enter_adj()
     assert focused() == gr_row and adj_current() == [gr_row] and adj_icon(0) == 330
     confirm(0)
     assert focused() == 2 and adj_current() == [2]
     confirm(3, closes=True)
-    assert c.apply_only_marked() and c.api_call("fm_read") == 0x108
+    assert c.mode() == MODE_HIDDEN and c.api_call("fm_read") == 0x108
     enter_adj()
     assert adj_icon(0) == hidden_icon
     confirm(0)
@@ -604,14 +620,14 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
     confirm(gr_row, touch=True)
     assert focused() == len(GR_NAMES) and adj_current() == [len(GR_NAMES)]
     confirm(2, closes=True)
-    assert c.apply_only_marked() and c.api_call("fm_read") == 0x102
+    assert c.mode() == MODE_HIDDEN and c.api_call("fm_read") == 0x102
     enter_adj()
     for f in formats:
         c.open(c.format_row(f))
         c.choose(0)
-        assert c.apply_only_marked() and c.api_call("fm_read") == choices[f][0] and adj_icon(0) == hidden_icon
-    c.open(1)
-    assert not c.apply_only_marked() and c.api_call("fm_read") == 0x101
+        assert c.mode() == MODE_HIDDEN and c.api_call("fm_read") == choices[f][0] and adj_icon(0) == hidden_icon
+    c.select_mode(MODE_ON)
+    assert c.mode() == MODE_ON and c.api_call("fm_read") == 0x101
     enter_adj()
     confirm(gr_row)
     e.call(0x53595378, (adj_list, len(GR_NAMES)))
@@ -634,6 +650,7 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
     adj(photo_ratio, 0x28, ratio_row)
     # Slot 2 in a USER profile written with the former two-function border menu.
     e.mu.mem_write(USER - 4 + 0x921, bytes([border + 1]))
+    c.select_mode(MODE_ON)
     for f in film_formats:
         ratio_row = widest_row if f == 0 else 0
         adj(photo_ratio, 0x28, ratio_row)
@@ -643,30 +660,30 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
         stock = banks[f][row]
         selected = 2 * (roster.index(stock) + 1) + f
         assert c.api_call("fm_read") == selected and adj_current() == [1 + formats.index(f)]
-        expected.append((f, selected, ratio_row, False))
+        expected.append((f, selected, ratio_row, MODE_ON))
         e.call(0x533F75D8, (model, len(expected)-1))  # Save USER Mode BOX.
     c.open(c.format_row(2))
     c.choose(7)
     assert c.api_call("fm_read") == 0x108 and adj_current() == [gr_row]
-    expected.append((2, 0x108, ratio_row, False))
+    expected.append((2, 0x108, ratio_row, MODE_ON))
     e.call(0x533F75D8, (model, len(expected)-1))
-    c.open(1)
-    assert c.api_call("fm_read") == 0x108 and c.apply_only_marked()
-    expected.append((2, 0x108, ratio_row, True))
+    c.select_mode(MODE_HIDDEN)
+    assert c.api_call("fm_read") == 0x108 and c.mode() == MODE_HIDDEN
+    expected.append((2, 0x108, ratio_row, MODE_HIDDEN))
     e.call(0x533F75D8, (model, len(expected)-1))
-    c.open(0)
+    c.select_mode(MODE_OFF)
     assert c.api_call("fm_read") == 0 and adj_current() == [0]
-    expected.append((2, 0, ratio_row, False))
+    expected.append((2, 0, ratio_row, MODE_OFF))
     e.call(0x533F75D8, (model, len(expected) - 1))
     for index, box in enumerate([*range(len(expected)), 0]):
         dial = index % 3 + 1
         e.call(0x533F7318, (model, dial, box))  # Assign BOX to U1/U2/U3.
         e.call(0x533F71B8, (model, dial))      # Turn the mode dial.
-        f, selected, ratio_row, apply_only = expected[box]
+        f, selected, ratio_row, mode = expected[box]
         assert c.api_call("fm_format") == f and c.api_call("fm_read") == selected
         expected_row = 1 + formats.index(f) if selected else 0
         assert adj_current() == [expected_row]
-        assert c.apply_only_marked() == apply_only
+        assert c.mode() == mode
         assert e.call(0x532A0DDC, (USER - 4,)) == 0
         assert adj(photo_ratio, 0x20, ratio_row)
         assert (e.u32(counts), e.u32(counts + 4)) == (88, 31)
@@ -681,6 +698,11 @@ def check_gr_picker(image, iconbin):
     assert c.capacity >= len(GR_NAMES)
     assert c.marked(2) == [] and c.picker_row() == 0
     film = c.user_settings()[CHOICE:CHOICE+2]
+    c.choose(7)
+    assert c.mode() == MODE_OFF and c.api_call("fm_read") == 0 and c.marked(2) == [7]
+    c.select_mode(MODE_ON)
+    assert c.api_call("fm_read") == 0x108
+    c.open(c.format_row(2))
     seen, active = [], []
     for row in range(len(GR_NAMES)):
         c.focus(row)
@@ -706,9 +728,9 @@ def check_gr_picker(image, iconbin):
     assert c.api_call("fm_read") == 0x108
     c.marked(2)
     assert c.picker_row() == 7
-    c.open(0)
+    c.select_mode(MODE_OFF)
     assert c.api_call("fm_read") == 0
-    assert c.marked(2) == [] and c.picker_row() == 7
+    assert c.marked(2) == [7] and c.picker_row() == 7
     return seen
 
 
@@ -894,7 +916,7 @@ def check_live_preview(image, banks, roster):
         assert e.call(c.api["fm_adj_confirm"], (adj, c.k)) == 1
         adj_focus(row)
 
-    c.open(1)
+    c.select_mode(MODE_HIDDEN)
     assert c.api_call("fm_read") == 0x101
     e.calls.clear()
     display(shot_update, live, 0x08000000)
@@ -912,16 +934,16 @@ def check_live_preview(image, banks, roster):
     assert render(adj_root, adj) == blank
     adj_focus(2)
     display(adj_update, adj, 0x02000000)
-    assert render(adj_root, adj) != blank and c.apply_only_marked()
+    assert render(adj_root, adj) != blank and c.mode() == MODE_HIDDEN
     enter_adj_page(2)
     adj_focus(2)
     display(adj_update, adj, 0x02000000)
     assert render(adj_root, adj) != blank and c.api_call("fm_read") == 0x101
     assert e.call(c.api["fm_adj_confirm"], (adj, c.k)) == 0
-    assert c.api_call("fm_read") == 0x102 and c.apply_only_marked()
+    assert c.api_call("fm_read") == 0x102 and c.mode() == MODE_HIDDEN
     display(shot_update, live, 0x08000000)
     assert render(root, live) == blank
-    c.open(1)
+    c.select_mode(MODE_ON)
     enter_adj_page(2)
     adj_focus(1)
     assert e.call(c.api["fm_adj_confirm"], (adj, c.k)) == 0
@@ -1078,8 +1100,19 @@ def verify(image_path, manifest_path, picks, icon_path=None, swatches=None, shut
     e = c.e
     count = image.rd(c.root + 6, 1)[0]
     titles = [hdr.dm.text(image, 19, int.from_bytes(image.rd(c.root + 8 + 2*i, 2), "little")) for i in range(count)]
-    assert titles == ["关闭", "应用但不展示边框", *(GAUGES[f] for f in formats)]
-    assert [image.u32(c.root + 0x14 + 4*i) for i in range(count)] == [OFF, APPLY_ONLY, *(STOCK_MENUS[f] for f in formats)]
+    assert titles == ["边框模式", *(GAUGES[f] for f in formats)]
+    assert [image.u32(c.root + 0x14 + 4*i) for i in range(count)] == [MODE, *(STOCK_MENUS[f] for f in formats)]
+    assert hdr.dm.factory_class(image, MODE) == hdr.dm.factory_class(image, hdr.HORIZON)
+    assert hdr.dm.text(image, 19, image.u16(c.mode_record + 4)) == "边框模式"
+    assert e.call(image.u32(c.mode_record + 0x0c), (CONTROLLER,)) == len(MODE_TITLES)
+    draw_mode = image.u32(c.mode_record + 0x14)
+    mode_icons = [329, 330, image.u32(c.k + 104)]
+    for mode, (label, icon) in enumerate(zip(MODE_TITLES, mode_icons)):
+        e.calls.clear()
+        e.call(draw_mode, (CONTROLLER, WIDGET, mode))
+        [item] = [call for call in e.calls if call[0] == "list-item"]
+        assert item[1:3] == (WIDGET, icon) and hdr.dm.text(image, 19, item[3]) == label
+    assert c.mode() == MODE_OFF and c.mode_icon() == 329
     assert c.root_value_icon() == 329  # Native OFF icon.
     e.call(0x5359E068, (TOP_ROW, 3))
     e.call(0x5359DDB4, (TOP_ROW, 65))
@@ -1088,15 +1121,17 @@ def verify(image_path, manifest_path, picks, icon_path=None, swatches=None, shut
     assert all(not c.cell(TOP_ROW, off)[2] for off in (0xf4, 0xf8, 0x104))
     assert c.api_call("fm_read") == 0
     fresh = Camera(image)
-    fresh.open(1)
+    fresh.select_mode(MODE_HIDDEN)
+    fresh.select_mode(MODE_HIDDEN)
     first = 2 * (roster.index(banks[0][0]) + 1) if film_formats else 0x101
-    assert fresh.api_call("fm_read") == first and fresh.apply_only_marked()
+    assert fresh.api_call("fm_read") == first and fresh.mode() == MODE_HIDDEN
+    assert fresh.mode_icon() == mode_icons[MODE_HIDDEN]
 
     # The camera maps both picker screen IDs to the native End Screen key layout.
     key_map = branch(image, 0x532568DC, link=True)
     assert branch(image, 0x53257EA8, link=True) == key_map
     screen_id = branch(image, key_map + 4, link=True)
-    for cid in (ROOT, *STOCK_MENUS):
+    for cid in (ROOT, MODE, *STOCK_MENUS):
         e.stubs[screen_id] = lambda cid=cid: cid
         expected = END_SCREEN if cid in [STOCK_MENUS[f] for f in formats] else cid
         assert e.call(key_map) == expected
@@ -1105,53 +1140,52 @@ def verify(image_path, manifest_path, picks, icon_path=None, swatches=None, shut
     group_icons = {}
     for f in formats:
         icon, selected = c.sub_icons(f)
-        assert selected is None
+        assert icon == c.format_icon(f)
+        assert (selected is not None) == (f == c.api_call("fm_format"))
         group_icons[f] = icon
     assert len(set(group_icons.values())) == len(formats)
-    if icons is not None and 0 in group_icons:
-        shape, pixels = icon_pixels(image, icons, group_icons[0])
-        assert shape == (44, 40)
-        assert all(pixels[(y * 44 + x) * 4 + 3] == 0 for y in range(40) for x in range(34, 44))
-    if icons is not None and 1 in group_icons:
-        shape, pixels = icon_pixels(image, icons, group_icons[1])
-        assert shape == (44, 40)
-        columns = [x for x in range(44) if any(pixels[(y * 44 + x) * 4 + 3] for y in range(40))]
-        assert (columns[0], columns[-1]) == (5, 34)
     if icons is not None:
         for format_index in film_formats:
-            shape, pixels = icon_pixels(image, icons, image.u32(c.k + 76) + format_index)
+            shape, pixels = icon_pixels(image, icons, group_icons[format_index])
             assert shape == (44, 40)
+            columns = [x for x in range(44) if any(pixels[(y * 44 + x) * 4 + 3] for y in range(40))]
+            assert (columns[0], columns[-1]) == ((6, 33) if format_index == 0 else (9, 30))
             for y in range(14, 27):
-                start = (y * 44 + 9) * 4
-                assert pixels[start:start + 22 * 4] == b"\xf6\xf5\xf0\xff" * 22
+                start = (y * 44 + 11) * 4
+                assert pixels[start:start + 18 * 4] == b"\xf6\xf5\xf0\xff" * 18
     e.mu.mem_write(SETTING, b"\xa5")
     samples = {}
     for f in film_formats:
         assert c.options(f) == [manifest[i]["stock"] for i in banks[f]]
-        assert c.marked(f) == [] and c.picker_row() == 0
+        last = len(banks[f]) - 1
+        c.choose(last)
+        assert c.mode() == MODE_OFF and c.api_call("fm_read") == 0 and c.marked(f) == [last]
+        c.select_mode(MODE_ON)
+        assert c.mode_icon() == 330 and c.api_call("fm_read") == 2 * (roster.index(banks[f][last]) + 1) + f
+        c.open(c.format_row(f))
         for row, stock in enumerate(banks[f]):
             assert not c.writes
             c.choose(row)
-            assert c.api_call("fm_read") == (((roster.index(stock) + 1) << 1) | f)
-        last = len(banks[f]) - 1
+            assert c.mode() == MODE_ON and c.api_call("fm_read") == (((roster.index(stock) + 1) << 1) | f)
         samples[f] = last
         selected = c.root_value_icon()
         assert c.marked(f) == [last]
         assert c.sub_icons(f) == (group_icons[f], selected)
         assert all(c.sub_icons(other)[1] is None for other in formats if other != f)
-        c.open(1)
-        assert c.root_value_icon() == selected and c.apply_only_marked()
+        c.select_mode(MODE_HIDDEN)
+        assert c.root_value_icon() == selected and c.mode() == MODE_HIDDEN
         assert c.marked(f) == [last]
-        c.open(0)
+        c.select_mode(MODE_OFF)
         assert c.root_value_icon() == 329
-        assert not c.apply_only_marked()
-        assert c.api_call("fm_read") == 0 and c.marked(f) == [] and c.picker_row() == last
+        assert c.mode() == MODE_OFF
+        assert c.api_call("fm_read") == 0 and c.marked(f) == [last] and c.picker_row() == last
 
     counters = c.api_call("fm_counters")
     assert counters and not counters % 4
     assert e.u32(counters) == e.u32(counters + 4) == 0
     e.mu.mem_write(counters, struct.pack("<II", 88, 31))
     for f in film_formats:
+        c.select_mode(MODE_ON)
         c.open(c.format_row(f))
         c.choose(samples[f])
         before = c.user_settings()[CHOICE:CHOICE + 2]
@@ -1162,7 +1196,7 @@ def verify(image_path, manifest_path, picks, icon_path=None, swatches=None, shut
             c.close_picker(False)
             assert c.user_settings()[CHOICE:CHOICE + 2] == before
             assert c.api_call("fm_read") == (((roster.index(banks[f][-1]) + 1) << 1) | f)
-        c.open(0)
+        c.select_mode(MODE_OFF)
     assert e.byte(SETTING) == 0xA5
     assert (e.u32(counters), e.u32(counters + 4)) == (88, 31)
     c.save()
@@ -1170,18 +1204,20 @@ def verify(image_path, manifest_path, picks, icon_path=None, swatches=None, shut
     restored = Camera(image, c.saved, c.user_settings())
     assert restored.api_call("fm_read") == 0
     for f in film_formats:
-        assert restored.marked(f) == [] and restored.picker_row() == samples[f]
+        assert restored.marked(f) == ([samples[f]] if f == restored.api_call("fm_format") else [])
+        assert restored.picker_row() == samples[f]
     addr = restored.api_call("fm_counters")
     assert (restored.e.u32(addr), restored.e.u32(addr + 4)) == (88, 31)
     if film_formats:
         last = film_formats[-1]
+        restored.select_mode(MODE_ON)
         restored.open(restored.format_row(last))
         restored.choose(samples[last])
         restored.save()
         invalid = bytearray(restored.user_settings())
         invalid[CHOICE + last] |= 127
         missing = Camera(image, restored.saved, invalid)
-        assert missing.api_call("fm_read") == 0 and missing.marked(last) == [] and missing.picker_row() == 0
+        assert missing.api_call("fm_read") == 0 and missing.marked(last) == [0] and missing.picker_row() == 0
     selected = restored.api_call("fm_read")
     assert Camera(image, restored.saved, restored.user_settings()).api_call("fm_read") == selected
     no_store = Camera(image)
@@ -1204,7 +1240,7 @@ def verify(image_path, manifest_path, picks, icon_path=None, swatches=None, shut
     observed["GR"] = check_gr_picker(image, icons)
     return {
         "firmware_sha256": hashlib.sha256(image.R).hexdigest(),
-        "format_options": titles[2:],
+        "format_options": titles[1:],
         "apply_only_restores_native_view_and_keeps_capture_border": True,
         "stocks_by_format": [len(b) for b in banks],
         "gr_styles": GR_NAMES,
@@ -1214,7 +1250,7 @@ def verify(image_path, manifest_path, picks, icon_path=None, swatches=None, shut
         "compared_rgba": bool(icons is not None and swatches),
         "shutdown_choice": shutdown_choice,
         "initial_off": True,
-        "off_one_confirmation": True,
+        "system_mode_and_style_are_independent": True,
         "user_box_and_dial_recall": True,
         "adj_assignment_and_selection": True,
         "adj_mode_and_style_are_independent": True,

@@ -48,9 +48,9 @@ typedef struct {
     const uint16_t *icons[FORMATS];
     uint32_t name_base, format_title_base, gr_name_base;
     const uint16_t *covers;
-    uint32_t format_icon_base, gr_icon, apply_only_icon;
+    uint32_t format_icon_base, gr_icon, mode_title;
     const uint16_t *adj_titles;
-    uint32_t root_film_icon_base, mode_title, back_title, back_icon;
+    uint32_t back_title, back_icon;
     uint32_t mode_titles[BORDER_MODES], mode_icons[BORDER_MODES];
 } FilmMenu;
 
@@ -68,8 +68,7 @@ typedef struct {
 _Static_assert(sizeof(CounterRecord) == 16 && __builtin_offsetof(CounterRecord, counters) == 8, "settings layout");
 _Static_assert(__builtin_offsetof(FilmMenu, covers) == 56, "film menu resource pointers");
 _Static_assert(__builtin_offsetof(FilmMenu, adj_titles) == 72, "ADJ border titles");
-_Static_assert(__builtin_offsetof(FilmMenu, root_film_icon_base) == 76, "root film icons");
-_Static_assert(__builtin_offsetof(FilmMenu, mode_titles) == 92, "ADJ mode titles");
+_Static_assert(__builtin_offsetof(FilmMenu, mode_titles) == 84, "border mode titles");
 _Static_assert(sizeof(FilmRuntime) <= 0x100, "film settings runtime allocation");
 
 #define NATIVE(address, type) ((type)(uintptr_t)(address))
@@ -142,6 +141,10 @@ static unsigned stock_title(const FilmMenu *m, unsigned format, unsigned stock) 
     return (format == FORMAT_GR ? m->gr_name_base : m->name_base) + stock;
 }
 
+static unsigned format_icon(const FilmMenu *m, unsigned format) {
+    return format == FORMAT_GR ? m->gr_icon : m->format_icon_base + format;
+}
+
 unsigned fm_format(const FilmMenu *m) {
     return choice(m).format;
 }
@@ -199,18 +202,17 @@ static unsigned chosen_format(FilmChoice c) {
     return c.last[c.format] ? c.format : FORMAT_GR;
 }
 
-static void set_border_mode(FilmChoice c, unsigned mode) {
+void fm_mode_set(const FilmMenu *m, unsigned mode) {
+    if (mode >= BORDER_MODES) return;
+    FilmChoice c = choice(m);
     c.enabled = mode != BORDER_OFF;
     c.apply_only = mode == BORDER_ON_HIDDEN;
     if (c.enabled) c.format = chosen_format(c);
     write_choice(c);
 }
 
-void fm_set_root_mode(const FilmMenu *m, unsigned toggle_apply_only) {
-    FilmChoice c = choice(m);
-    unsigned mode = BORDER_OFF;
-    if (toggle_apply_only) mode = c.apply_only ? BORDER_ON : BORDER_ON_HIDDEN;
-    set_border_mode(c, mode);
+unsigned fm_mode_current(const FilmMenu *m, unsigned mode) {
+    return border_mode(choice(m)) == mode;
 }
 
 static void select_stock(FilmChoice selected, unsigned format, unsigned stock) {
@@ -335,10 +337,8 @@ void fm_adj_draw(void *controller, unsigned row, const FilmMenu *m) {
     unsigned value = adj_choice(m, row);
     if (value == UINT32_MAX) return;
     unsigned icon;
-    if (value >= ADJ_FORMAT) {
-        unsigned format = value - ADJ_FORMAT;
-        icon = format == FORMAT_GR ? m->gr_icon : m->root_film_icon_base + format;
-    } else if (value >= ADJ_MODE_CHOICE) icon = m->mode_icons[value - ADJ_MODE_CHOICE];
+    if (value >= ADJ_FORMAT) icon = format_icon(m, value - ADJ_FORMAT);
+    else if (value >= ADJ_MODE_CHOICE) icon = m->mode_icons[value - ADJ_MODE_CHOICE];
     else if (value == ADJ_MODE) icon = m->mode_icons[border_mode(choice(m))];
     else if (value == ADJ_BACK) icon = m->back_icon;
     else icon = m->covers[value];
@@ -381,7 +381,7 @@ unsigned fm_adj_confirm(void *controller, const FilmMenu *m) {
         return 1;
     }
     if (value >= ADJ_MODE_CHOICE)
-        set_border_mode(choice(m), value - ADJ_MODE_CHOICE);
+        fm_mode_set(m, value - ADJ_MODE_CHOICE);
     else
         select_stock(choice(m), choice_format(value), choice_stock(value));
     return 0;
@@ -708,25 +708,27 @@ void fm_top_draw(void *row, const FilmMenu *m) {
     const FilmChoice selected = choice(m);
     TOP_TITLE(row, m->name_base);
     unsigned cover = m->covers[active_choice(selected)];
-    if (selected.enabled) {
-        unsigned format = selected.format == FORMAT_GR ? m->gr_icon : m->root_film_icon_base + selected.format;
-        TOP_ICON_PAIR(row, format, cover);
-    } else TOP_ICON(row, cover);
+    if (selected.enabled) TOP_ICON_PAIR(row, format_icon(m, selected.format), cover);
+    else TOP_ICON(row, cover);
 }
 
 void fm_sub_draw(void *row, const FilmMenu *m, unsigned format) {
     const FilmChoice selected = choice(m);
     void *logo = row_child(row, 0xf4);
     set_rect(logo, 10, 10, 44, 40);
-    GRAPHIC_ICON(logo, format == FORMAT_GR ? m->gr_icon : m->format_icon_base + format);
+    GRAPHIC_ICON(logo, format_icon(m, format));
     VIEW_VISIBLE(logo, 1);
     row_title(row, m->format_title_base + format, 64, 400);
-    if (selected.enabled && selected.format == format)
-        SUB_ICON(row, m->covers[active_choice(selected)]);
+    if (selected.format == format)
+        SUB_ICON(row, m->covers[choice_id(format, selected.last[format])]);
 }
 
-void fm_apply_only_draw(void *row, const FilmMenu *m) {
-    if (choice(m).apply_only) SUB_ICON(row, m->apply_only_icon);
+void fm_mode_icon(void *row, const FilmMenu *m) {
+    SUB_ICON(row, m->mode_icons[border_mode(choice(m))]);
+}
+
+void fm_mode_draw(void *item, unsigned mode, const FilmMenu *m) {
+    if (mode < BORDER_MODES) ITEM_ICON_TEXT(item, m->mode_icons[mode], m->mode_titles[mode]);
 }
 
 /* The same controller also shows the camera's two End Screen rows and any power-off pictures. */
@@ -757,7 +759,7 @@ void fm_preview_refresh(PreviewController *c, const FilmMenu *m) {
     for (unsigned row = 0; row < count; ++row) {
         void *item = LIST_ITEM(c->list, row);
         unsigned stock = m->rows[f][row];
-        ITEM_CHECK(item, selected.enabled && selected.format == f && row == chosen);
+        ITEM_CHECK(item, selected.format == f && row == chosen);
         ITEM_ICON_TEXT(item, m->covers[choice_id(f, stock)], stock_title(m, f, stock));
     }
     if (count) LIST_FOCUS(c->list, chosen);
@@ -774,7 +776,6 @@ unsigned fm_preview_confirm(PreviewController *c, const FilmMenu *m) {
     if (row >= m->count[f]) return 0;
     FilmChoice selected = choice(m);
     unsigned previous = remembered_row(m, f, selected.last[f]);
-    selected.enabled = 1;
     select_stock(selected, f, m->rows[f][row]);
     ITEM_CHECK(LIST_ITEM(c->list, previous), 0);
     ITEM_CHECK(LIST_ITEM(c->list, row), 1);
