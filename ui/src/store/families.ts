@@ -1,7 +1,7 @@
 import { GR3X_FILM_IDS, MAX_CUSTOM_RATIOS, MAX_EXTRA_SLOTS, SHUTDOWN_MAX_PICTURES } from '@grmod/core';
 import type { CameraModel } from '@grmod/core';
 import { engine } from '../engine';
-import { savedFilmEdgeStocks } from '../film-edge';
+import { savedFilmEdgeStocks, savedGrBorderOrder } from '../film-edge';
 import { host, isMobile } from '../host';
 import { t, uiLangPref } from '../i18n';
 import { ensureIconFont } from '../pixels';
@@ -61,6 +61,7 @@ let familyLoading = false;
 
 function familyData(s: State): FamilyDoc {
   return {
+    filmEdgeGrOrder: s.filmEdgeGrOrder,
     slots: Object.fromEntries(SLOT_IDS.map((id) => [id, {
       preset: s.slots[id].preset ? { fileName: s.slots[id].preset!.fileName, kind: s.slots[id].preset!.kind, ...(s.slots[id].preset!.photoFit ? { photoFit: true } : {}) } : null,
       names: s.slots[id].names,
@@ -96,6 +97,7 @@ function parseFamily(doc: FamilyDoc | null): Partial<State> {
   const hlgPhoto = doc?.hlgPhoto === true && extras.length < MAX_EXTRA_SLOTS;
   return {
     slots, extras, activeSlot: 'CY', wall: [], ratios, activeRatio: ratios[0]?.id,
+    filmEdgeGrOrder: savedGrBorderOrder(doc?.filmEdgeGrOrder),
     lookOrder: normalizeLookOrder(Array.isArray(doc?.lookOrder) ? doc!.lookOrder : [], extras, hlgPhoto),
     lookHidden: normalizeLookHidden(Array.isArray(doc?.lookHidden) ? doc!.lookHidden : [], extras, hlgPhoto),
     lookOrder3: gr3SavedKeys(doc?.lookOrder3), lookHidden3: gr3SavedKeys(doc?.lookHidden3).filter((k) => k !== 'g11'),

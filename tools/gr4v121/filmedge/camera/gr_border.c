@@ -65,6 +65,8 @@ typedef struct { unsigned offset; uint16_t width, height; } GrMask;
 
 typedef struct {
     GrFrame422 *frame;
+    uint32_t *osd;
+    unsigned stride;
     const GrBorderLayout *layout;
     int width, height;
     unsigned short_side;
@@ -83,6 +85,29 @@ static void view_at(const GrBorderLayout *l, int x, int y, int *vx, int *vy) {
 
 static unsigned blend(unsigned base, unsigned ink, unsigned alpha) {
     return (base * (255u-alpha) + ink * alpha + 127u) / 255u;
+}
+
+static unsigned byte(int value) {
+    return value < 0 ? 0 : value > 255 ? 255 : (unsigned)value;
+}
+
+static uint32_t rgb(GrColor422 color) {
+    int cb = color.cb - 128, cr = color.cr - 128;
+    return gr_osd_rgb(byte(color.y + ((91881*cr+32768)>>16)),
+                      byte(color.y - ((22554*cb+46802*cr+32768)>>16)),
+                      byte(color.y + ((116130*cb+32768)>>16)));
+}
+
+static uint32_t over(uint32_t pixel, uint32_t color, unsigned a) {
+    if (!a) return pixel;
+    unsigned b = ((pixel >> 24) * (255-a) + 127) / 255, alpha = a+b;
+    if (!b) return (alpha << 24) | color;
+    uint32_t result = alpha << 24;
+    for (unsigned shift = 0; shift < 24; shift += 8) {
+        unsigned mixed = (((color >> shift) & 255) * a + ((pixel >> shift) & 255) * b + alpha / 2) / alpha;
+        result |= mixed << shift;
+    }
+    return result;
 }
 
 static void pair(uint8_t *luma, uint8_t *chroma, GrColor422 ink, unsigned a, unsigned b) {
@@ -111,15 +136,53 @@ static unsigned mask_alpha(const GrBorderLayout *l, const GrMask *m, FilmRect r,
     return (top*(256-fy)+bottom*fy+32768u) >> 16;
 }
 
+static unsigned coverage_span(unsigned pixel, unsigned start, unsigned end) {
+    unsigned lo = pixel << 8, hi = lo + 256;
+    return (hi < end ? hi : end) - (lo > start ? lo : start);
+}
+
+/* Integrate the source mask under one LCD pixel so small strokes retain their coverage. */
+static unsigned osd_coverage(const GrBorderLayout *l, const GrMask *m, FilmRect r,
+                             unsigned dx, unsigned dy, int x, int y) {
+    int vx, vy;
+    view_at(l, x, y, &vx, &vy);
+    vx -= r.x; vy -= r.y;
+    if ((unsigned)vx >= (unsigned)r.width || (unsigned)vy >= (unsigned)r.height)
+        return 0;
+    unsigned left = vx * dx >> 8, right = (vx + 1) * dx >> 8;
+    unsigned top = vy * dy >> 8, bottom = (vy + 1) * dy >> 8;
+    unsigned area = (right - left) * (bottom - top);
+    uint64_t ink = 0;
+    for (unsigned sy = top >> 8; sy < (bottom + 255) >> 8; ++sy) {
+        const uint8_t *row = gr_mask_pixels + m->offset + sy * m->width;
+        unsigned horizontal = 0;
+        for (unsigned sx = left >> 8; sx < (right + 255) >> 8; ++sx)
+            horizontal += row[sx] * coverage_span(sx, left, right);
+        ink += (uint64_t)horizontal * coverage_span(sy, top, bottom);
+    }
+    return (unsigned)((ink + area / 2) / area);
+}
+
 static void draw_mask(const Print *p, unsigned mask, FilmRect r, GrColor422 color) {
     if (r.width <= 0 || r.height <= 0)
         return;
     FilmRect area = stored_rect(p->layout, r);
     int x0 = area.x > 0 ? area.x & ~1 : 0, y0 = area.y > 0 ? area.y : 0;
     int x1 = area.x+area.width, y1 = area.y+area.height;
-    if (x1 > (int)p->frame->width) x1 = p->frame->width;
-    if (y1 > (int)p->frame->height) y1 = p->frame->height;
+    if (x1 > (int)p->layout->width) x1 = p->layout->width;
+    if (y1 > (int)p->layout->height) y1 = p->layout->height;
     const GrMask *m = gr_masks + mask;
+    if (p->osd) {
+        unsigned dx = ((unsigned)m->width << 16) / (unsigned)r.width;
+        unsigned dy = ((unsigned)m->height << 16) / (unsigned)r.height;
+        uint32_t ink = rgb(color);
+        for (int y = y0; y < y1; ++y) {
+            uint32_t *row = p->osd + (size_t)y * p->stride;
+            for (int x = x0; x < x1; ++x)
+                row[x] = over(row[x], ink, osd_coverage(p->layout, m, r, dx, dy, x, y));
+        }
+        return;
+    }
     unsigned dx = ((unsigned)(m->width-1) << 16) / (unsigned)r.width;
     unsigned dy = ((unsigned)(m->height-1) << 16) / (unsigned)r.height;
     for (int y = y0; y < y1; ++y) {
@@ -201,8 +264,8 @@ static void exposure_line(const Print *p, const GrBorderExposure *e, int center_
     char values[3][20];
     exposure_values(e, values);
     static const uint8_t labels[] = {GR_MASK_APERTURE, GR_MASK_SHUTTER, GR_MASK_ISO};
-    int h = u(p, 1750), gap = u(p, overlay ? 455 : 700), bar = overlay ? u(p, 95) : 0;
-    int room = u(p, overlay ? 42300 : 41800), needed = 0;
+    int h = u(p, 1750), gap = u(p, overlay ? 1220 : 1700), bar = overlay ? u(p, 180) : 0;
+    int room = u(p, overlay ? 41800 : 41500), needed = 0;
     for (unsigned i = 0; i < 3; ++i)
         needed += mask_width(labels[i], h) + gap + (overlay ? gap+bar : 0) + number_width(values[i], h);
     /* The longest Bulb/ISO labels still fit the same overlay window. */
@@ -239,6 +302,17 @@ static void fade_bottom(const Print *p) {
     FilmRect r = p->layout->artwork;
     int height = u(p, 21200), start = p->height-height;
     unsigned step = height ? (149u << 16) / (unsigned)height : 0;
+    if (p->osd) {
+        for (int y = r.y; y < r.y+r.height; ++y) {
+            uint32_t *row = p->osd + (size_t)y * p->stride;
+            int vx, vy;
+            view_at(p->layout, r.x, y, &vx, &vy);
+            int direction = p->layout->orientation == 1 ? -1 : (p->layout->orientation == 3 ? 1 : 0);
+            for (int x = r.x; x < r.x+r.width; ++x, vy += direction)
+                row[x] = over(row[x], 0, vy > start ? ((vy-start)*step) >> 16 : 0);
+        }
+        return;
+    }
     GrColor422 black = gr422_color(0,0,0);
     for (int y = r.y; y < r.y+r.height; ++y) {
         uint8_t *luma = p->frame->y + (size_t)y*p->frame->stride;
@@ -255,35 +329,35 @@ static void fade_bottom(const Print *p) {
     }
 }
 
+/* Center the whole wordmark when left is negative. */
+static void wordmark(const Print *p, int center_y, unsigned height, int left, GrColor422 color) {
+    int main_height = u(p, height), suffix_height = u(p, height / 2);
+    int main_width = mask_width(GR_MASK_WORDMARK, main_height);
+    int suffix_width = mask_width(GR_MASK_WORDMARK_HDF, suffix_height);
+    int gap = u(p, 550), rise = u(p, 280);
+    int x = left < 0 ? (p->width - main_width - gap - suffix_width) / 2 : left;
+    int top = center_y - (main_height + rise) / 2;
+    draw_mask(p, GR_MASK_WORDMARK, (FilmRect){x, top + rise, main_width, main_height}, color);
+    draw_mask(p, GR_MASK_WORDMARK_HDF, (FilmRect){x + main_width + gap, top, suffix_width, suffix_height}, color);
+}
+
 static void nameplate(const Print *p, int band, int centered_plate) {
     GrColor422 ink = gr422_color(13,13,13), gray = gr422_color(125,125,125);
     int m = u(p, centered_plate ? 4782 : 4598);
     int mark_w = mask_width(GR_MASK_MARK, m);
     if (centered_plate) {
         centered(p, GR_MASK_MARK, mark_w, m, band+u(p,3935), ink);
-        centered_label(p, GR_MASK_MODEL, 1922, band+u(p,11965), ink);
+        wordmark(p, band+u(p,12786), 1922, -1, ink);
         centered_label(p, GR_MASK_LENS, 1647, band+u(p,16221), gray);
     } else {
-        int text_h = u(p,1853), lens_h = u(p,1579), x = u(p,3780);
-        draw_mask(p, GR_MASK_MODEL, (FilmRect){x,band+u(p,3935),mask_width(GR_MASK_MODEL,text_h),text_h}, ink);
+        int lens_h = u(p,1579), x = u(p,3780);
+        wordmark(p, band+u(p,4722), 1853, x, ink);
         draw_mask(p, GR_MASK_LENS, (FilmRect){x,band+u(p,8053),mask_width(GR_MASK_LENS,lens_h),lens_h}, gray);
         draw_mask(p, GR_MASK_MARK, (FilmRect){p->width-u(p,4410)-mark_w,(band+p->height-m)/2,mark_w,m}, ink);
     }
 }
 
-static void wordmark(const Print *p, int center_y, unsigned height, unsigned width, GrColor422 color) {
-    int h = u(p, height);
-    centered(p, GR_MASK_WORDMARK, u(p,width), h, center_y-h/2, color);
-}
-
-int gr_border_draw(unsigned style, const GrBorderLayout *l, const GrBorderExposure *e,
-                   const GrFrame422 *src, GrFrame422 *dst) {
-    if (!style || style > GR_BORDER_STYLE_COUNT || dst->width != l->width || dst->height != l->height ||
-        !gr422_matte(src, dst, l->photo, style == CHARCOAL_MAT ? gr422_color(29,29,29) : gr422_color(255,255,255)))
-        return 0;
-    int turned = l->orientation & 1;
-    Print p = {dst, l, turned ? l->height : l->width, turned ? l->width : l->height,
-               src->width < src->height ? src->width : src->height};
+static void draw_artwork(unsigned style, Print p, const GrBorderExposure *e) {
     int top = even_pad(p.short_side, mats[style-1].top);
     int band = p.height-even_pad(p.short_side, mats[style-1].bottom);
     GrColor422 ink = gr422_color(13,13,13), gold = gr422_color(255,238,194);
@@ -296,22 +370,56 @@ int gr_border_draw(unsigned style, const GrBorderLayout *l, const GrBorderExposu
     case WORDMARK_FOOTER:
     case CHARCOAL_MAT:
         wordmark(&p, (band+p.height)/2, style == WORDMARK_FOOTER ? 2151 : 2196,
-                 style == WORDMARK_FOOTER ? 27156 : 28186, style == CHARCOAL_MAT ? gr422_color(160,121,90) : ink);
+                 -1, style == CHARCOAL_MAT ? gr422_color(160,121,90) : ink);
         break;
     case TOP_WORDMARK:
-        wordmark(&p, top/2, 2219, 28186, ink);
+        wordmark(&p, top/2, 2219, -1, ink);
         exposure_line(&p, e, band+u(&p,6784), 0);
         break;
     case EXPOSURE_OVERLAY:
-        centered_label(&p, GR_MASK_MARK, 3111, p.height-u(&p,10592), gr422_color(255,255,255));
-        exposure_line(&p, e, p.height-u(&p,3775), 1);
+        wordmark(&p, p.height-u(&p,9082), 2196, -1, gr422_color(255,255,255));
+        exposure_line(&p, e, p.height-u(&p,3810), 1);
         break;
     case FESTIVE_OVERLAY:
         fade_bottom(&p);
-        centered(&p, GR_MASK_TREE, u(&p,12900), u(&p,17700), p.height-u(&p,18800), gr422_color(239,190,119));
+        centered(&p, GR_MASK_TREE, u(&p,12700), u(&p,18190), p.height-u(&p,19420), gr422_color(239,190,119));
         centered(&p, GR_MASK_GREETING, u(&p,23564), u(&p,1441), p.height-u(&p,13200), gold);
-        wordmark(&p, p.height-u(&p,7780), 2379, 31229, gold);
+        wordmark(&p, p.height-u(&p,7780), 2379, -1, gold);
         break;
     }
+}
+
+int gr_border_draw(unsigned style, const GrBorderLayout *l, const GrBorderExposure *e,
+                   const GrFrame422 *src, GrFrame422 *dst) {
+    if (!style || style > GR_BORDER_STYLE_COUNT || dst->width != l->width || dst->height != l->height ||
+        !gr422_matte(src, dst, l->photo, style == CHARCOAL_MAT ? gr422_color(29,29,29) : gr422_color(255,255,255)))
+        return 0;
+    int turned = l->orientation & 1;
+    Print p = {.frame = dst, .layout = l, .width = turned ? l->height : l->width,
+               .height = turned ? l->width : l->height,
+               .short_side = src->width < src->height ? src->width : src->height};
+    draw_artwork(style, p, e);
     return 1;
+}
+
+void gr_border_osd(unsigned style, const GrBorderLayout *layout,
+                   const GrBorderExposure *exposure, uint32_t *pixels, unsigned stride) {
+    FilmRect inset = layout->photo;
+    int width = layout->width, height = layout->height;
+    uint32_t paper = style == CHARCOAL_MAT ? 0xff1d1d1d : 0xffffffff;
+    if (inset.width != width || inset.height != height) {
+        for (int y = 0; y < height; ++y) {
+            uint32_t *row = pixels + (size_t)y * stride;
+            int edge = y < inset.y || y >= inset.y + inset.height;
+            int first = edge ? width : inset.x;
+            int last = edge ? width : inset.x + inset.width;
+            for (int x = 0; x < first; ++x) row[x] = paper;
+            for (int x = last; x < width; ++x) row[x] = paper;
+        }
+    }
+    int turned = layout->orientation & 1;
+    Print p = {.osd = pixels, .stride = stride, .layout = layout,
+               .width = turned ? height : width, .height = turned ? width : height,
+               .short_side = inset.width < inset.height ? inset.width : inset.height};
+    draw_artwork(style, p, exposure);
 }

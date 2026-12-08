@@ -576,6 +576,7 @@ const ADJ_OFFICIAL_FUNCTIONS = 21;
 const CROP = 0x13;
 const H_ENTER = 0x00;
 const H_LEAVE = 0x08;
+const H_TEXT = 0x10;
 const H_DRAW = 0x18;
 const H_IS_CURRENT = 0x20;
 const H_SET = 0x28;
@@ -611,6 +612,7 @@ interface AdjFunction {
   current: number;
   set: number;
   count: number;
+  text?: number;
   enter?: number;
   leave?: number;
 }
@@ -628,7 +630,7 @@ export function appendAdjFunction(patch: Patch, fn: number, item: AdjFunction): 
   if (functions !== fn || !(fn >= ADJ_OFFICIAL_FUNCTIONS && fn <= 0x1f) || (old === ADJ_TABLE) !== (fn === ADJ_OFFICIAL_FUNCTIONS)) fail('unexpected-layout', 'ADJ function table does not have the functions expected');
   const crop = patch.read(old + CROP * ADJ_RECORD, ADJ_RECORD);
   const cv = new DataView(crop.buffer);
-  if (cv.getUint32(0x10, true) !== adr(0x531bb654) || cv.getUint32(0x38, true) !== 0 || cv.getUint32(0x3c, true) !== adr(0x531bdf1c) || cv.getUint32(0x40, true) !== 0) fail('unexpected-layout', 'Crop record of the ADJ table is not as expected');
+  if (cv.getUint32(H_TEXT, true) !== adr(0x531bb654) || cv.getUint32(H_TEXT + 4, true) !== 0 || cv.getUint32(0x38, true) !== 0 || cv.getUint32(0x3c, true) !== adr(0x531bdf1c) || cv.getUint32(0x40, true) !== 0) fail('unexpected-layout', 'Crop record of the ADJ table is not as expected');
   for (const off of [H_DRAW, H_IS_CURRENT, H_SET, H_COUNT]) if (cv.getUint32(off, true) === 0 || cv.getUint32(off + 4, true) !== 0) fail('unexpected-layout', 'Crop record of the ADJ table is not as expected');
   for (const off of [H_ENTER, H_ENTER + 4, H_LEAVE, H_LEAVE + 4]) if (cv.getUint32(off, true) !== 0) fail('unexpected-layout', 'Crop record of the ADJ table is not as expected');
 
@@ -636,6 +638,7 @@ export function appendAdjFunction(patch: Patch, fn: number, item: AdjFunction): 
   const rv = new DataView(record.buffer);
   rv.setUint32(H_ENTER, item.enter ?? 0, true);
   rv.setUint32(H_LEAVE, item.leave ?? 0, true);
+  if (item.text !== undefined) rv.setUint32(H_TEXT, item.text, true);
   rv.setUint32(H_DRAW, item.draw, true);
   rv.setUint32(H_IS_CURRENT, item.current, true);
   rv.setUint32(H_SET, item.set, true);

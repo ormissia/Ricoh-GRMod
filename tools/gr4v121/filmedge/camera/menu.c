@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include <stdint.h>
 #include "gr_border_ids.h"
+#include "live_preview.h"
 
-enum { RECORD = 75, MAGIC = 0x314d4546, FORMAT_135 = 0, FORMAT_GR = 2, FORMATS = 3 };
+enum { RECORD = 75, MAGIC = 0x314d4546, FORMAT_135 = 0, FORMAT_120 = 1, FORMAT_GR = 2, FORMATS = 3 };
 typedef struct {
     uint32_t magic;
     uint32_t reserved;
@@ -10,8 +11,30 @@ typedef struct {
 } CounterRecord;
 
 typedef struct {
+    void *controller, *root;
+    unsigned request, generation;
+} FilmLiveView;
+
+typedef union {
+    GrLiveFit fit;
+    uint32_t words[__builtin_offsetof(GrLiveFit, plane) / sizeof(uint32_t)];
+} LiveFitSnapshot;
+
+typedef struct {
+    uint32_t request, generation;
+    LiveFitSnapshot shown;
+    uint32_t last_request, native_size, native_position, native_scale;
+    uint32_t position, scale;
+    unsigned fitted_lcd;
+} FilmDisplay;
+
+typedef struct {
     CounterRecord *counters;
     uint32_t picker; /* 0 for End Screen, otherwise the open format index plus one. */
+    FilmLiveView view[2];
+    uint32_t apex[3];
+    unsigned has_exposure, orientation;
+    FilmDisplay display;
 } FilmRuntime;
 
 typedef struct {
@@ -20,10 +43,29 @@ typedef struct {
     uint32_t count[FORMATS];
     const uint8_t *membership;
     const uint16_t *icons[FORMATS];
-    uint32_t name_base, format_title_base, gr_name_base, off_title;
+    uint32_t name_base, format_title_base, gr_name_base;
+    const uint16_t *covers;
+    uint32_t format_icon_base, gr_icon, apply_only_icon;
+    const uint16_t *adj_titles;
+    uint32_t root_film_icon_base;
 } FilmMenu;
 
+typedef struct {
+    const FilmMenu *menu;
+    unsigned adj_function;
+    void (*paint)(const GrLiveBorder *);
+    int (*fit)(const GrLiveRequest *);
+    const uint16_t (*aspects)[2];
+    const volatile uint32_t *look;
+    unsigned hlg_style;
+    unsigned width, height;
+} FilmLiveMenu;
+
 _Static_assert(sizeof(CounterRecord) == 16 && __builtin_offsetof(CounterRecord, counters) == 8, "settings layout");
+_Static_assert(__builtin_offsetof(FilmMenu, covers) == 56, "film menu resource pointers");
+_Static_assert(__builtin_offsetof(FilmMenu, adj_titles) == 72, "ADJ border titles");
+_Static_assert(__builtin_offsetof(FilmMenu, root_film_icon_base) == 76, "root film icons");
+_Static_assert(sizeof(FilmRuntime) <= 0x100, "film settings runtime allocation");
 
 #define NATIVE(address, type) ((type)(uintptr_t)(address))
 #define STORAGE NATIVE(0x53aaab54, void *(*)(void))
@@ -48,13 +90,14 @@ static int valid(const FilmMenu *m, unsigned format, unsigned stock) {
 #define USER_CHOICE ((uint16_t *)(uintptr_t)(0x550832a8u + 4 + 0xd6))
 /* +0x9af is the unused byte after the Handheld Night switch, also copied by BOX and U1–U3. */
 #define USER_GR_CHOICE ((uint8_t *)(uintptr_t)(0x550832a8u + 4 + 0x9af))
-enum { GR_CURRENT = 0x40, GR_ON = 0x80, GR_STYLE_MASK = 15 };
-typedef struct { unsigned format, enabled, last[FORMATS]; } FilmChoice;
+enum { APPLY_ONLY = 0x10, GR_CURRENT = 0x40, GR_ON = 0x80, GR_STYLE_MASK = 15 };
+typedef struct { unsigned format, enabled, last[FORMATS], apply_only; } FilmChoice;
 
 static FilmChoice choice(const FilmMenu *m) {
     uint8_t gr = __atomic_load_n(USER_GR_CHOICE, __ATOMIC_ACQUIRE);
     uint16_t raw = __atomic_load_n(USER_CHOICE, __ATOMIC_ACQUIRE);
-    FilmChoice c = {raw >> 15, (raw >> 7) & 1u, {raw & 127u, (raw >> 8) & 127u, gr & GR_STYLE_MASK}};
+    FilmChoice c = {.format = raw >> 15, .enabled = (raw >> 7) & 1u,
+                    .last = {raw & 127u, (raw >> 8) & 127u, gr & GR_STYLE_MASK}};
     if ((gr & GR_CURRENT) && valid(m, FORMAT_GR, c.last[FORMAT_GR])) {
         c.format = FORMAT_GR;
         c.enabled = !!(gr & GR_ON);
@@ -64,24 +107,34 @@ static FilmChoice choice(const FilmMenu *m) {
         c.enabled = 0;
     }
     if (!valid(m, c.format, c.last[c.format])) c.enabled = 0;
+    c.apply_only = c.enabled && (gr & APPLY_ONLY);
     for (unsigned f = 0; f < FORMATS; ++f)
         if (!valid(m, f, c.last[f])) c.last[f] = m->count[f] ? m->rows[f][0] : 0;
     return c;
 }
 
+static unsigned choice_id(unsigned format, unsigned stock) {
+    return format == FORMAT_GR ? GR_BORDER_SELECTION + stock : 2 * stock + format;
+}
+
+static unsigned choice_format(unsigned value) {
+    return value >= GR_BORDER_SELECTION ? FORMAT_GR : value & 1;
+}
+
+static unsigned choice_stock(unsigned value) {
+    return value >= GR_BORDER_SELECTION ? value - GR_BORDER_SELECTION : value >> 1;
+}
+
+static unsigned active_choice(FilmChoice c) {
+    return c.enabled ? choice_id(c.format, c.last[c.format]) : 0;
+}
+
 uint32_t fm_read(const FilmMenu *m) {
-    FilmChoice c = choice(m);
-    if (!c.enabled) return 0;
-    return c.format == FORMAT_GR ? GR_BORDER_SELECTION+c.last[c.format] : 2*c.last[c.format]+c.format;
+    return active_choice(choice(m));
 }
 
 static unsigned stock_title(const FilmMenu *m, unsigned format, unsigned stock) {
     return (format == FORMAT_GR ? m->gr_name_base : m->name_base) + stock;
-}
-
-unsigned fm_title(const FilmMenu *m) {
-    FilmChoice c = choice(m);
-    return c.enabled ? stock_title(m, c.format, c.last[c.format]) : m->off_title;
 }
 
 unsigned fm_format(const FilmMenu *m) {
@@ -121,7 +174,7 @@ void fm_save(const FilmMenu *m) {
 }
 
 static void write_choice(FilmChoice c) {
-    uint8_t gr = c.last[FORMAT_GR];
+    uint8_t gr = c.last[FORMAT_GR] | (c.apply_only ? APPLY_ONLY : 0);
     if (c.format == FORMAT_GR) {
         __atomic_store_n(USER_GR_CHOICE, gr | GR_CURRENT | (c.enabled ? GR_ON : 0), __ATOMIC_RELEASE);
         return;
@@ -132,10 +185,19 @@ static void write_choice(FilmChoice c) {
     __atomic_store_n(USER_GR_CHOICE, gr, __ATOMIC_RELEASE);
 }
 
-void fm_disable(const FilmMenu *m) {
+void fm_set_root_mode(const FilmMenu *m, unsigned apply_only) {
     FilmChoice c = choice(m);
-    c.enabled = 0;
+    if (apply_only && !c.last[c.format]) c.format = FORMAT_GR;
+    c.enabled = c.apply_only = apply_only;
     write_choice(c);
+}
+
+static void select_stock(FilmChoice selected, unsigned format, unsigned stock) {
+    selected.format = format;
+    selected.last[format] = stock;
+    selected.enabled = 1;
+    selected.apply_only = 0;
+    write_choice(selected);
 }
 
 typedef struct {
@@ -151,19 +213,412 @@ typedef void (*SetRect)(void *, const int *);
 #define LIST_FOCUS NATIVE(0x53595378, SetValue)
 #define LIST_MOVE NATIVE(0x535951a8, void (*)(void *, int, unsigned))
 #define ITEM_CHECK NATIVE(0x5359e934, SetValue)
-#define ITEM_TEXT NATIVE(0x5359e9d4, SetValue)
+#define ITEM_ICON_TEXT NATIVE(0x5359eae4, void (*)(void *, unsigned, unsigned))
+#define ADJ_ITEM_ICON NATIVE(0x535a198c, SetValue)
+#define ADJ_ITEM_TEXT NATIVE(0x535a1a60, SetValue)
 #define TITLE_SET NATIVE(0x535a2ea4, SetValue)
 #define GRAPHIC_ICON NATIVE(0x5359aa2c, SetValue)
-#define GRAPHIC_VISIBLE NATIVE(0x535ad6ac, SetValue)
+#define VIEW_VISIBLE NATIVE(0x535ad6ac, SetValue)
 #define GRAPHIC_ALIGN_X NATIVE(0x5359aabc, SetValue)
 #define GRAPHIC_ALIGN_Y NATIVE(0x5359aad0, SetValue)
+#define ROW_TEXT NATIVE(0x53596f7c, void (*)(void *, unsigned, unsigned))
+#define TOP_TITLE NATIVE(0x5359ddb4, SetValue)
+#define TOP_ICON NATIVE(0x5359e01c, SetValue)
+#define TOP_ICON_PAIR NATIVE(0x5359e104, void (*)(void *, unsigned, unsigned))
+#define SUB_ICON NATIVE(0x535a6d7c, SetValue)
 
 _Static_assert(__builtin_offsetof(FilmRuntime, picker) == 4, "stock controller mode");
 _Static_assert(__builtin_offsetof(PreviewController, list) == 0x168, "End Screen widgets");
 
+static unsigned adj_choice(const FilmMenu *m, unsigned row) {
+    if (row == 0) return 0;
+    --row;
+    for (unsigned format = 0; format < FORMATS; ++format) {
+        if (row < m->count[format]) return choice_id(format, m->rows[format][row]);
+        row -= m->count[format];
+    }
+    return UINT32_MAX;
+}
+
+unsigned fm_adj_count(const FilmMenu *m) {
+    return 1 + m->count[FORMAT_135] + m->count[FORMAT_120] + m->count[FORMAT_GR];
+}
+
+unsigned fm_adj_current(const FilmMenu *m, unsigned row) {
+    return adj_choice(m, row) == fm_read(m);
+}
+
+static void *adj_list(void *controller) {
+    return *(void **)((uint8_t *)controller + 0x1f8);
+}
+
+static unsigned adj_focused(void *controller, const FilmMenu *m) {
+    void *list = adj_list(controller);
+    return list ? adj_choice(m, LIST_SELECTED(list)) : UINT32_MAX;
+}
+
+void fm_adj_text(void *controller, unsigned row, const FilmMenu *m) {
+    unsigned value = adj_choice(m, row);
+    if (value == UINT32_MAX) return;
+    ROW_TEXT(*(void **)((uint8_t *)controller + 0x160), m->adj_titles[value], 0);
+}
+
+void fm_adj_draw(void *controller, unsigned row, const FilmMenu *m) {
+    unsigned value = adj_choice(m, row);
+    if (value == UINT32_MAX) return;
+    void *item = LIST_ITEM(adj_list(controller), row);
+    ADJ_ITEM_TEXT(item, 0);
+    ADJ_ITEM_ICON(item, m->covers[value]);
+}
+
+void fm_adj_confirm(void *controller, const FilmMenu *m) {
+    unsigned value = adj_focused(controller, m);
+    if (value == UINT32_MAX) return;
+    if (value == 0) {
+        fm_set_root_mode(m, 0);
+        return;
+    }
+    select_stock(choice(m), choice_format(value), choice_stock(value));
+}
+
+#define LIVE_SETTING_ROOT NATIVE(0x53750a58, void **(*)(void))
+#define LIVE_IS_MOVIE NATIVE(0x5377d748, int (*)(const void *))
+#define LIVE_ASPECT NATIVE(0x5377e5f0, unsigned (*)(const void *))
+#define LIVE_DIRECTION NATIVE(0x5377be40, unsigned (*)(const void *))
+#define LIVE_ADJ_FUNCTION NATIVE(0x531bf0c0, unsigned (*)(const void *, unsigned))
+#define LIVE_INVALIDATE NATIVE(0x535ad5f4, void (*)(void *))
+#define LCD_VTABLE 0x5407a2e0u
+#define LCD_SYNC NATIVE(0x5392b544, unsigned (*)(void *))
+#define LCD_POSITION NATIVE(0x539c7ac0, void (*)(void *, unsigned, unsigned))
+#define SCREEN_ADJ 0x02000000u
+
+typedef void (*LcdScaleSetter)(void *, unsigned, unsigned, unsigned, int);
+#define LCD_SCALE_X NATIVE(0x539c7378, LcdScaleSetter)
+#define LCD_SCALE_Y NATIVE(0x539c753c, LcdScaleSetter)
+
+static unsigned live_screen(void) {
+    return *(const volatile uint32_t *)(uintptr_t)0x55088534;
+}
+
+static int shooting_view(unsigned screen) {
+    return screen == 0x08000000 || screen == 0x08000002 || screen == 0x08000003;
+}
+
+static int live_scene(void) {
+    const volatile uint32_t *initialized = (const volatile uint32_t *)(uintptr_t)0x55083240;
+    const volatile uint8_t *capture = (const volatile uint8_t *)(uintptr_t)0x55083138;
+    return !(*initialized & 1) || !capture[0x25];
+}
+
+static int display_scope(uint32_t request) {
+    unsigned screen = live_screen();
+    return (request & GR_LIVE_ADJ ? screen == SCREEN_ADJ : shooting_view(screen)) && live_scene();
+}
+
+static unsigned read_fit(const FilmDisplay *display, LiveFitSnapshot *target) {
+    unsigned generation = __atomic_load_n(&display->generation, __ATOMIC_ACQUIRE);
+    if (generation & 1) return 0;
+    for (unsigned i = 0; i < sizeof(target->words) / sizeof(*target->words); ++i)
+        target->words[i] = __atomic_load_n(display->shown.words + i, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (generation != __atomic_load_n(&display->generation, __ATOMIC_RELAXED))
+        return 0;
+    return target->fit.request;
+}
+
+static void publish_fit(FilmDisplay *display, const LiveFitSnapshot *snapshot) {
+    unsigned count = sizeof(snapshot->words) / sizeof(*snapshot->words);
+    unsigned i = 0;
+    while (i < count && snapshot->words[i] == display->shown.words[i]) ++i;
+    if (i == count) return;
+    unsigned generation = __atomic_fetch_add(&display->generation, 1, __ATOMIC_ACQ_REL);
+    for (; i < count; ++i)
+        __atomic_store_n(display->shown.words + i, snapshot->words[i], __ATOMIC_RELAXED);
+    __atomic_store_n(&display->generation, generation + 2, __ATOMIC_RELEASE);
+}
+
+static int reconcile_lcd(uint8_t *device, const FilmLiveMenu *live, uint8_t *plane_driver) {
+    const uintptr_t *vtable = *(const uintptr_t **)device;
+    if ((uintptr_t)vtable != LCD_VTABLE) return 0;
+    FilmDisplay *display = &live->menu->runtime->display;
+    uint32_t request = __atomic_load_n(&display->request, __ATOMIC_ACQUIRE);
+    if (request && !display_scope(request)) request = 0;
+
+    unsigned direct = device[0xaa];
+    const uint8_t *input = direct <= 1 ? *(const uint8_t **)(device + (direct ? 0xac : 0x70)) : 0;
+    if (!input || !input[1] || (input[0x20] != 1 && input[0x20] != 2)) {
+        /* The AF direct-draw handover can have no descriptor for one LCD pass. */
+        if (display->shown.fit.request && display->shown.fit.request != request) {
+            LiveFitSnapshot cleared;
+            for (unsigned i = 0; i < sizeof(cleared.words) / sizeof(*cleared.words); ++i) cleared.words[i] = 0;
+            publish_fit(display, &cleared);
+            display->last_request = 0;
+        }
+        if (plane_driver) {
+            display->native_size = 0;
+            display->scale = 0;
+        }
+        return 0;
+    }
+    unsigned sw = *(const uint16_t *)(input + 0x26), sh = *(const uint16_t *)(input + 0x28);
+    unsigned x = *(const uint16_t *)(input + 0x2a), y = *(const uint16_t *)(input + 0x2c);
+    unsigned nx = input[0x2e], dx = input[0x2f], ny = input[0x30], dy = input[0x31];
+    uint32_t size = sw | (sh << 16), pos = x | (y << 16);
+    uint32_t scaling = nx | (dx << 8) | (ny << 16) | (dy << 24);
+    if (!plane_driver && request == display->last_request && size == display->native_size &&
+        pos == display->native_position && scaling == display->native_scale &&
+        (request || !display->fitted_lcd))
+        return 0;
+
+    LiveFitSnapshot snapshot;
+    for (unsigned i = 0; i < sizeof(snapshot.words) / sizeof(*snapshot.words); ++i) snapshot.words[i] = 0;
+    if (request && sw >= 128 && sh >= 16 && nx && dx && ny && dy) {
+        unsigned aspect = (request >> GR_LIVE_ASPECT_SHIFT) & 255;
+        GrLiveRequest fit = {.original = {x, y, sw, sh, nx, dx, ny, dy},
+                             .screen_width = live->width, .screen_height = live->height,
+                             .selection = request & GR_LIVE_SELECTION,
+                             .orientation = (request >> GR_LIVE_ORIENTATION_SHIFT) & 3,
+                             .aspect_width = live->aspects[aspect][0], .aspect_height = live->aspects[aspect][1],
+                             .result = &snapshot.fit,
+                             .previous = display->shown.fit.request == request ? &display->shown.fit : 0};
+        if (live->fit(&fit)) snapshot.fit.request = request;
+    }
+    const GrLivePlane *fitted = &snapshot.fit.plane;
+    if (snapshot.fit.request) {
+        x = fitted->x; y = fitted->y;
+        nx = fitted->horizontal_num; dx = fitted->horizontal_den;
+        ny = fitted->vertical_num; dy = fitted->vertical_den;
+    }
+    unsigned new_position = x | (y << 16), new_scale = nx | (dx << 8) | (ny << 16) | (dy << 24);
+    int moved = new_position != display->position || new_scale != display->scale;
+    if (plane_driver ? snapshot.fit.request != 0 : moved && (snapshot.fit.request || display->fitted_lcd)) {
+        if (!plane_driver) {
+            void *(*drivers)(void *) = (void *(*)(void *))vtable[0xb8 / 4];
+            uint8_t *base = drivers(device);
+            if (!base) return 0;
+            LCD_SYNC(device);
+            plane_driver = base + 0x14;
+        }
+        LCD_POSITION(plane_driver, x, y);
+        LCD_SCALE_X(plane_driver, dx, nx, 0, 0);
+        LCD_SCALE_Y(plane_driver, dy, ny, 0, 0);
+    }
+    display->position = new_position;
+    display->scale = new_scale;
+    display->fitted_lcd = new_position != pos || new_scale != scaling;
+    display->last_request = request;
+    display->native_size = size;
+    display->native_position = pos;
+    display->native_scale = scaling;
+    if (snapshot.fit.request || display->shown.fit.request)
+        publish_fit(display, &snapshot);
+    return snapshot.fit.request != 0;
+}
+
+void fm_live_video(uint8_t *device, const FilmLiveMenu *live) {
+    reconcile_lcd(device, live, 0);
+}
+
+int fm_live_configure(uint8_t *driver, uint8_t *device, const FilmLiveMenu *live) {
+    return reconcile_lcd(device, live, driver);
+}
+
+static int live_exposure(FilmRuntime *runtime, const uint8_t *controller) {
+    const uint8_t *model = *(const uint8_t *const *)(controller + 0x4ec);
+    unsigned was_ready = runtime->has_exposure;
+    runtime->has_exposure = 0;
+    if (!model) return was_ready;
+    uint32_t av = *(const uint32_t *)(model + 0x0c);
+    uint32_t tv = *(const uint32_t *)(model + 0x508);
+    uint32_t sv = *(const uint32_t *)(model + 0x510);
+    if ((av & 0x7f800000) == 0x7f800000 || (tv & 0x7f800000) == 0x7f800000 ||
+        (sv & 0x7f800000) == 0x7f800000)
+        return was_ready;
+    int changed = !was_ready || runtime->apex[0] != av || runtime->apex[1] != tv || runtime->apex[2] != sv;
+    runtime->apex[0] = av;
+    runtime->apex[1] = tv;
+    runtime->apex[2] = sv;
+    runtime->has_exposure = 1;
+    return changed;
+}
+
+void fm_live_update(void *controller, const FilmLiveMenu *live, unsigned adj) {
+    FilmRuntime *runtime = live->menu->runtime;
+    FilmLiveView *view = runtime->view + adj;
+    uint8_t *c = controller, *root = *(uint8_t **)(c + 0x15c);
+    const uint8_t *capture = LIVE_SETTING_ROOT()[1];
+    const volatile uint8_t *current = (const volatile uint8_t *)(uintptr_t)0x550832a8;
+    unsigned selection = 0, aspect = 0, orientation = 0;
+    if (root && capture && live_scene() && !LIVE_IS_MOVIE(capture) && !current[0x46f] && !current[0x47a] &&
+        (!live->look || (*live->look & 0x100ffu) != (0x10000u | live->hlg_style))) {
+        FilmChoice selected = choice(live->menu);
+        if (!selected.apply_only) {
+            selection = active_choice(selected);
+            if (adj && LIVE_ADJ_FUNCTION(c, c[0x1fc]) == live->adj_function) {
+                unsigned focus = adj_focused(c, live->menu);
+                if (focus != UINT32_MAX) selection = focus;
+            }
+        }
+        if (selection) {
+            aspect = LIVE_ASPECT(capture);
+            if (aspect > 255 || !live->aspects[aspect][0])
+                selection = aspect = 0;
+            if (selection >= GR_BORDER_SELECTION) {
+                unsigned direction = LIVE_DIRECTION(capture);
+                /* Lens-up, lens-down and unknown states have no new roll direction. */
+                if (direction < 4) runtime->orientation = direction;
+                orientation = runtime->orientation;
+            }
+        }
+    }
+    uint32_t request = selection ? selection | (aspect << GR_LIVE_ASPECT_SHIFT) |
+                                     (orientation << GR_LIVE_ORIENTATION_SHIFT) | (adj ? GR_LIVE_ADJ : 0) : 0;
+    __atomic_store_n(&runtime->display.request, request, __ATOMIC_RELEASE);
+    unsigned generation = __atomic_load_n(&runtime->display.generation, __ATOMIC_ACQUIRE);
+    int layout_changed = !(generation & 1) && generation != view->generation;
+    /* The native per-loop refresh recomputes the visible AF boxes and grid together. */
+    if (layout_changed && !adj && root)
+        c[0x2dc] = 1;
+    int exposure_changed = !adj && live_exposure(runtime, c);
+    int needs_exposure = selection == GR_BORDER_SELECTION + 5 || selection == GR_BORDER_SELECTION + 6;
+    int changed = view->request != request || layout_changed ||
+                  view->root != root || view->controller != controller || (exposure_changed && needs_exposure);
+    if (root && changed && (view->request || request || layout_changed))
+        LIVE_INVALIDATE(root);
+    view->controller = controller;
+    view->root = root;
+    view->request = request;
+    if (layout_changed) view->generation = generation;
+}
+
+void fm_live_prepare(uint8_t *root, const FilmLiveMenu *live) {
+    const FilmLiveView *views = live->menu->runtime->view;
+    if (((root == views[0].root && views[0].request) || (root == views[1].root && views[1].request)) && root[0xa2])
+        root[0xa0] = 1;
+}
+
+static unsigned visible_fit(const FilmLiveMenu *live, LiveFitSnapshot *result) {
+    const FilmDisplay *display = &live->menu->runtime->display;
+    unsigned request = read_fit(display, result);
+    return request && request == __atomic_load_n(&display->request, __ATOMIC_ACQUIRE) && display_scope(request) ? request : 0;
+}
+
+unsigned fm_live_active(const FilmLiveMenu *live) {
+    LiveFitSnapshot snapshot;
+    return visible_fit(live, &snapshot) != 0;
+}
+
+void fm_live_project(unsigned rect[4], const FilmLiveMenu *live) {
+    LiveFitSnapshot snapshot;
+    if (!shooting_view(live_screen()) || !visible_fit(live, &snapshot)) return;
+    const GrLiveRect *viewport = &snapshot.fit.viewport;
+    rect[0] = viewport->width;
+    rect[1] = viewport->height;
+    rect[2] = viewport->x;
+    rect[3] = viewport->y;
+}
+
+int fm_live_touch(int32_t point[2], const FilmLiveMenu *live, unsigned begin) {
+    LiveFitSnapshot snapshot;
+    if (!shooting_view(live_screen()) || !visible_fit(live, &snapshot)) return 1;
+    const GrLiveRect *aperture = &snapshot.fit.aperture, *native = &snapshot.fit.native;
+    int x = point[0] - (int)aperture->x, y = point[1] - (int)aperture->y;
+    if (begin && ((unsigned)x >= aperture->width || (unsigned)y >= aperture->height)) return 0;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if ((unsigned)x >= aperture->width) x = aperture->width - 1;
+    if ((unsigned)y >= aperture->height) y = aperture->height - 1;
+    point[0] = native->x + ((x * snapshot.fit.inverse_x) >> 16);
+    point[1] = native->y + ((y * snapshot.fit.inverse_y) >> 16);
+    return 1;
+}
+
+void fm_live_draw(uint8_t *root, const uint8_t *surface, const void *controller, const FilmLiveMenu *live) {
+    const FilmRuntime *runtime = live->menu->runtime;
+    const FilmLiveView *view = runtime->view;
+    if (view->root != root || view->controller != controller) ++view;
+    if (view->root != root || view->controller != controller || !surface || surface[2] != 5 || !root[0x9e])
+        return;
+    LiveFitSnapshot snapshot;
+    unsigned request = visible_fit(live, &snapshot);
+    if (!request)
+        return;
+    const int32_t *clip = (const int32_t *)(root + 0x64);
+    unsigned stride = *(const uint16_t *)(surface + 0x18);
+    unsigned rows = *(const uint16_t *)(surface + 0x1a);
+    uint32_t *pixels = *(uint32_t *const *)(surface + 8);
+    if (!pixels || clip[0] < 0 || clip[1] < 0 || clip[2] <= 0 || clip[3] <= 0 ||
+        (unsigned)clip[0] + clip[2] > stride || (unsigned)clip[1] + clip[3] > rows)
+        return;
+    const GrLiveRect *frame = &snapshot.fit.frame, *aperture = &snapshot.fit.aperture;
+    unsigned left = clip[0], top = clip[1], right = left + clip[2], bottom = top + clip[3];
+    if (frame->x < left || frame->y < top || frame->x + frame->width > right || frame->y + frame->height > bottom)
+        return;
+    for (unsigned y = top; y < bottom; ++y) {
+        uint32_t *row = pixels + y * stride;
+        int outside = y < frame->y || y >= frame->y + frame->height;
+        unsigned first = outside ? right : frame->x;
+        unsigned last = outside ? right : frame->x + frame->width;
+        for (unsigned x = left; x < first; ++x) row[x] = 0xff000000;
+        for (unsigned x = last; x < right; ++x) row[x] = 0xff000000;
+        if (y >= aperture->y && y < aperture->y + aperture->height)
+            for (unsigned x = aperture->x; x < aperture->x + aperture->width; ++x) row[x] = 0;
+    }
+    GrLiveBorder guide;
+    guide.pixels = pixels + frame->y * stride + frame->x;
+    guide.photo_width = aperture->width;
+    guide.photo_height = aperture->height;
+    guide.stride = stride;
+    guide.selection = request & GR_LIVE_SELECTION;
+    guide.orientation = (request >> GR_LIVE_ORIENTATION_SHIFT) & 3;
+    guide.apex[0] = runtime->apex[0];
+    guide.apex[1] = runtime->apex[1];
+    guide.apex[2] = runtime->apex[2];
+    guide.has_exposure = runtime->has_exposure;
+    live->paint(&guide);
+}
+
 static void set_rect(void *view, int x, int y, int w, int h) {
     int rect[] = {x, y, w, h};
     (*(SetRect **)view)[0x18 / sizeof(SetRect)](view, rect);
+}
+
+static void *row_child(void *row, unsigned offset) {
+    return *(void **)((uint8_t *)row + offset);
+}
+
+static void row_title(void *row, unsigned title, int x, int width) {
+    /* The original title stays at its native position for other rows reusing this widget. */
+    VIEW_VISIBLE(row_child(row, 0xec), 0);
+    void *label = row_child(row, 0xfc);
+    set_rect(label, x, 10, width, 40);
+    ROW_TEXT(label, title, 0);
+    VIEW_VISIBLE(label, 1);
+}
+
+void fm_top_draw(void *row, const FilmMenu *m) {
+    const FilmChoice selected = choice(m);
+    TOP_TITLE(row, m->name_base);
+    unsigned cover = m->covers[active_choice(selected)];
+    if (selected.enabled) {
+        unsigned format = selected.format == FORMAT_GR ? m->gr_icon : m->root_film_icon_base + selected.format;
+        TOP_ICON_PAIR(row, format, cover);
+    } else TOP_ICON(row, cover);
+}
+
+void fm_sub_draw(void *row, const FilmMenu *m, unsigned format) {
+    const FilmChoice selected = choice(m);
+    void *logo = row_child(row, 0xf4);
+    set_rect(logo, 10, 10, 44, 40);
+    GRAPHIC_ICON(logo, format == FORMAT_GR ? m->gr_icon : m->format_icon_base + format);
+    VIEW_VISIBLE(logo, 1);
+    row_title(row, m->format_title_base + format, 64, 400);
+    if (selected.enabled && selected.format == format)
+        SUB_ICON(row, m->covers[active_choice(selected)]);
+}
+
+void fm_apply_only_draw(void *row, const FilmMenu *m) {
+    if (choice(m).apply_only) SUB_ICON(row, m->apply_only_icon);
 }
 
 /* The same controller also shows the camera's two End Screen rows and any power-off pictures. */
@@ -174,7 +629,7 @@ static void preview_layout(PreviewController *c, unsigned stock) {
     set_rect(c->list, 0, stock ? 180 : 300, 720, stock ? 240 : 120);
     GRAPHIC_ALIGN_X(c->graphic, stock);
     GRAPHIC_ALIGN_Y(c->graphic, stock);
-    GRAPHIC_VISIBLE(c->graphic, 1);
+    VIEW_VISIBLE(c->graphic, 1);
 }
 
 void fm_preview_restore(PreviewController *c) {
@@ -199,8 +654,9 @@ void fm_preview_refresh(PreviewController *c, const FilmMenu *m) {
     LIST_SHOWN(c->list, count);
     for (unsigned row = 0; row < count; ++row) {
         void *item = LIST_ITEM(c->list, row);
+        unsigned stock = m->rows[f][row];
         ITEM_CHECK(item, selected.enabled && selected.format == f && row == chosen);
-        ITEM_TEXT(item, stock_title(m, f, m->rows[f][row]));
+        ITEM_ICON_TEXT(item, m->covers[choice_id(f, stock)], stock_title(m, f, stock));
     }
     if (count) LIST_FOCUS(c->list, chosen);
 }
@@ -208,7 +664,7 @@ void fm_preview_refresh(PreviewController *c, const FilmMenu *m) {
 void fm_preview_footer(PreviewController *c, const FilmMenu *m) {
     unsigned f = picker_format(m), row = LIST_SELECTED(c->list);
     if (row < m->count[f]) GRAPHIC_ICON(c->graphic, m->icons[f][row]);
-    GRAPHIC_VISIBLE(c->graphic, row < m->count[f]);
+    VIEW_VISIBLE(c->graphic, row < m->count[f]);
 }
 
 unsigned fm_preview_confirm(PreviewController *c, const FilmMenu *m) {
@@ -216,10 +672,7 @@ unsigned fm_preview_confirm(PreviewController *c, const FilmMenu *m) {
     if (row >= m->count[f]) return 0;
     FilmChoice selected = choice(m);
     unsigned previous = remembered_row(m, f, selected.last[f]);
-    selected.format = f;
-    selected.last[f] = m->rows[f][row];
-    selected.enabled = 1;
-    write_choice(selected);
+    select_stock(selected, f, m->rows[f][row]);
     ITEM_CHECK(LIST_ITEM(c->list, previous), 0);
     ITEM_CHECK(LIST_ITEM(c->list, row), 1);
     return 1;

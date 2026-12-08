@@ -275,6 +275,7 @@ export interface FirmwareSummary {
   filmEdge135?: boolean;
   /** The film stocks in camera-menu order. Empty when only GR borders are included. */
   filmEdge135Stocks?: string[];
+  filmEdgeGrOrder?: number[];
   /** True when the file has exposure preview as a camera setting (0.8.11). */
   exposurePreview?: boolean;
   /** True when the file has the learned Auto for Shadow Correction. */
@@ -364,6 +365,8 @@ export interface BuildOptions {
   filmEdge135?: boolean;
   /** Stocks in camera-menu order. Omit for the full catalog, or pass [] for GR only. */
   filmEdge135Stocks?: string[];
+  /** The eight GR border style IDs in camera-menu order. */
+  filmEdgeGrOrder?: number[];
   /** ADJ lever slots: 5 (the camera's, default) to 8; set in the camera (Customize Settings). GR IV only. */
   adjSlots?: number;
   /**
@@ -1013,7 +1016,7 @@ export class Engine {
       ...(features.lookLayout ? { lookLayout: features.lookLayout } : {}),
       ...(features.directFlash ? { directFlash: true } : {}),
       ...(features.hdrGainMap ? { hdrGainMap: true } : {}),
-      ...(features.filmEdge135 ? { filmEdge135: true, filmEdge135Stocks: features.filmEdge135Stocks } : {}),
+      ...(features.filmEdge135 ? { filmEdge135: true, filmEdge135Stocks: features.filmEdge135Stocks, filmEdgeGrOrder: features.filmEdgeGrOrder } : {}),
       ...(features.adjSlots ? { adjSlots: features.adjSlots } : {}),
       ...(features.exposurePreview ? { exposurePreview: true } : {}),
       ...(features.batteryPercent ? { batteryPercent: true } : {}),
@@ -1252,7 +1255,7 @@ export class Engine {
     if (options.dimLightAf !== undefined && typeof options.dimLightAf !== 'boolean') throw new FirmwareError('bad-edit', 'dimLightAf must be boolean');
     if (options.dimLightAf && !this.info.features.dimLightAf) throw new FirmwareError('bad-edit', 'the dim-light AF needs GR III / IIIx firmware');
     if (this.info.family === 'gr3x') {
-      if (Object.entries(options).some(([k, v]) => k !== 'monoUnlock' && k !== 'adjSoftFocus' && k !== 'dateStamp' && k !== 'shutdownPictures' && k !== 'filmCount' && k !== 'filmEdge135Stocks' && k !== 'guard' && k !== 'lookLayout' && k !== 'gr3Round' && k !== 'dimLightAf' && k !== 'wbPerLook' && k !== 'customsBeforeFilms' && k !== 'liveLayout' && k !== 'lookMenu' && !(k === 'theme' && v === 'original') && v !== undefined && v !== false && !(Array.isArray(v) && !v.length)))
+      if (Object.entries(options).some(([k, v]) => k !== 'monoUnlock' && k !== 'adjSoftFocus' && k !== 'dateStamp' && k !== 'shutdownPictures' && k !== 'filmCount' && k !== 'filmEdge135Stocks' && k !== 'filmEdgeGrOrder' && k !== 'guard' && k !== 'lookLayout' && k !== 'gr3Round' && k !== 'dimLightAf' && k !== 'wbPerLook' && k !== 'customsBeforeFilms' && k !== 'liveLayout' && k !== 'lookMenu' && !(k === 'theme' && v === 'original') && v !== undefined && v !== false && !(Array.isArray(v) && !v.length)))
         throw new FirmwareError('gr3x-unsupported', 'added Image Control slots and the test settings of the date imprint are not ported to GR III / IIIx');
       if (options.shutdownPictures?.length && !this.info.capabilities.menuPictures)
         throw new FirmwareError('gr3x-unsupported', 'this GR III / IIIx file has no End Screen pictures');
@@ -1457,7 +1460,7 @@ export class Engine {
     if (extraSlots.length > 0 && clarity.length > 0) throw new FirmwareError('bad-clarity', 'added slots cannot be combined with the clarity-table soft focus of 0.4.x');
     if (edits.length === 0 && ratios.length === 0 && clarity.length === 0 && !adjSoftFocus && !dateStamp && !monoUnlock && extraSlots.length === 0 && !hlgPhoto && pictures.length === 0 && !lookLayout && !directFlash && adjSlots === 5 && !hdrGainMap && !filmEdge135 && !exposurePreview && !filmGrain && !shadowLearn && !flashTtl && !videoAf && !awbLearn && !constantLight && !options.brightAuto && !batteryPercent && !customGrid && !framing && !movieExposure && !sensorShift && !movie4k && !movieSr && !distanceFeet && !subjectAf && !lockProtect && !modernTheme && !afDistance && !handheldNight) throw new FirmwareError('bad-edit', 'nothing to change');
     if (Object.keys(cinemaHalation).length > 0 && clarity.length > 0) throw new FirmwareError('bad-clarity', 'halation cannot be combined with the clarity-table soft focus of 0.4.x');
-    const features = { ...(options.brightAuto ? { brightAuto: options.brightAuto } : {}), adjSoftFocus, guard: clarity.length === 0 && options.guard !== false, ...(Object.keys(cinemaHalation).length > 0 ? { cinemaHalation } : {}), ...(dateStamp ? { dateStamp } : {}), ...(monoUnlock ? { monoUnlock } : {}), ...(extraSlots.length > 0 ? { extraSlots } : {}), ...(hlgPhoto ? { hlgPhoto } : {}), ...(pictures.length > 0 ? { shutdown: { pictures, factory: this.g4.aspect.factoryShutdownJpegs(this.decoded) } } : {}), ...(lookLayout ? { lookLayout } : {}), ...(directFlash ? { directFlash } : {}), ...(adjSlots > 5 ? { adjSlots } : {}), ...(hdrGainMap ? { hdrGainMap } : {}), ...(filmEdge135 ? { filmEdge135, filmEdge135Stocks: options.filmEdge135Stocks } : {}), ...(exposurePreview ? { exposurePreview } : {}), ...(softFocusMenu ? { softFocusMenu } : {}), ...(batteryPercent ? { batteryPercent } : {}), ...(customGrid ? { customGrid } : {}), ...(framing ? { framing } : {}), ...(ratioShade ? { ratioShade } : {}), ...(ratioShadeTone ? { ratioShadeTone } : {}), ...(shadowLearn ? { shadowLearn } : {}), ...(filmGrain ? { filmGrain } : {}), ...(flashTtl ? { flashTtl } : {}), ...(videoAf ? { videoAf } : {}), ...(awbLearn ? { awbLearn } : {}), ...(movieExposure ? { movieExposure } : {}), ...(constantLight ? { constantLight } : {}), ...(sensorShift ? { sensorShift } : {}), ...(movie4k ? { movie4k } : {}), ...(movieSr ? { movieSr } : {}), ...(distanceFeet ? { distanceFeet } : {}) , ...(wbPerLook ? { wbPerLook } : {}), ...(halationAll ? { halationAll } : {}), ...(subjectAf ? { subjectAf } : {}), ...(lockProtect ? { lockProtect } : {}), ...(modernTheme ? { modernTheme } : {}), ...(afDistance ? { afDistance } : {}), ...(handheldNight ? { handheldNight } : {}) };
+    const features = { ...(options.brightAuto ? { brightAuto: options.brightAuto } : {}), adjSoftFocus, guard: clarity.length === 0 && options.guard !== false, ...(Object.keys(cinemaHalation).length > 0 ? { cinemaHalation } : {}), ...(dateStamp ? { dateStamp } : {}), ...(monoUnlock ? { monoUnlock } : {}), ...(extraSlots.length > 0 ? { extraSlots } : {}), ...(hlgPhoto ? { hlgPhoto } : {}), ...(pictures.length > 0 ? { shutdown: { pictures, factory: this.g4.aspect.factoryShutdownJpegs(this.decoded) } } : {}), ...(lookLayout ? { lookLayout } : {}), ...(directFlash ? { directFlash } : {}), ...(adjSlots > 5 ? { adjSlots } : {}), ...(hdrGainMap ? { hdrGainMap } : {}), ...(filmEdge135 ? { filmEdge135, filmEdge135Stocks: options.filmEdge135Stocks, filmEdgeGrOrder: options.filmEdgeGrOrder } : {}), ...(exposurePreview ? { exposurePreview } : {}), ...(softFocusMenu ? { softFocusMenu } : {}), ...(batteryPercent ? { batteryPercent } : {}), ...(customGrid ? { customGrid } : {}), ...(framing ? { framing } : {}), ...(ratioShade ? { ratioShade } : {}), ...(ratioShadeTone ? { ratioShadeTone } : {}), ...(shadowLearn ? { shadowLearn } : {}), ...(filmGrain ? { filmGrain } : {}), ...(flashTtl ? { flashTtl } : {}), ...(videoAf ? { videoAf } : {}), ...(awbLearn ? { awbLearn } : {}), ...(movieExposure ? { movieExposure } : {}), ...(constantLight ? { constantLight } : {}), ...(sensorShift ? { sensorShift } : {}), ...(movie4k ? { movie4k } : {}), ...(movieSr ? { movieSr } : {}), ...(distanceFeet ? { distanceFeet } : {}) , ...(wbPerLook ? { wbPerLook } : {}), ...(halationAll ? { halationAll } : {}), ...(subjectAf ? { subjectAf } : {}), ...(lockProtect ? { lockProtect } : {}), ...(modernTheme ? { modernTheme } : {}), ...(afDistance ? { afDistance } : {}), ...(handheldNight ? { handheldNight } : {}) };
     const test = {
       ...(options && options.dateStampFixed ? { dateStampFixed: options.dateStampFixed, dateStampDiag: !!options.dateStampDiag } : {}),
       ...(options && options.halationDiag ? { halationDiag: true } : {}),

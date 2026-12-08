@@ -156,6 +156,7 @@ export interface ExtensionFeatures {
   /** Supported by the GR IV HDF 1.21 program. */
   filmEdge135?: boolean;
   filmEdge135Stocks?: string[];
+  filmEdgeGrOrder?: number[];
   /** ADJ lever slots, 6 to 8 (see `adjslots.ts`); absent or 5: the camera's five. */
   adjSlots?: number;
   /**

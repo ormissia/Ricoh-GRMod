@@ -166,11 +166,10 @@ def generic_cover(medium):
     draw = ImageDraw.Draw(icon)
     rim, body, paper = "#d6d6d6", "#454545", "#a6a6a6"
     if medium:
-        draw.rounded_rectangle((15, 9, 48, 54), 5, fill=body, outline=rim, width=2)
-        draw.rectangle((16, 23, 47, 39), fill=paper)
-        draw.text((32, 31), "120", fill=body, anchor="mm")
+        draw.rounded_rectangle((16, 9, 47, 54), 5, fill=body, outline=rim, width=2)
+        draw.rectangle((17, 23, 46, 39), fill=paper)
         for y in (6, 53):
-            draw.rounded_rectangle((10, y, 53, y + 5), 2, fill=rim)
+            draw.rounded_rectangle((14, y, 49, y + 5), 2, fill=rim)
     else:
         draw.rounded_rectangle((30, 21, 56, 49), 3, fill=paper)
         for x in (40, 47):
@@ -182,28 +181,25 @@ def generic_cover(medium):
     return icon.tobytes()
 
 
-def format_icon(medium):
+def format_icon(medium, labeled=True):
     from PIL import Image, ImageDraw, ImageFont
 
     icon = Image.new("RGBA", (FORMAT_ICON_WIDTH, ROW_ICON_SIZE))
     draw = ImageDraw.Draw(icon)
     rim, body, label = "#dedede", "#373737", "#f6f5f0"
     if medium:
-        draw.rounded_rectangle((6, 5, 33, 34), radius=4, fill=body, outline=rim)
+        draw.rounded_rectangle((7, 5, 32, 34), radius=4, fill=body, outline=rim)
         for y in (2, 32):
-            draw.rounded_rectangle((2, y, 37, y + 4), radius=2, fill=rim)
-        band, number = (6, 11, 33, 28), "120"
+            draw.rounded_rectangle((5, y, 34, y + 4), radius=2, fill=rim)
+        band, number = (7, 11, 32, 28), "120"
     else:
-        draw.rounded_rectangle((25, 12, 39, 32), radius=2, fill=rim)
-        for x in (30, 35):
-            for y in (14, 28):
-                draw.rectangle((x, y, x + 2, y + 2), fill=body)
-        draw.rectangle((9, 2, 20, 7), fill=rim)
-        draw.rounded_rectangle((1, 6, 28, 36), radius=4, fill=body, outline=rim)
-        band, number = (1, 13, 28, 30), "135"
+        draw.rectangle((14, 2, 25, 7), fill=rim)
+        draw.rounded_rectangle((6, 6, 33, 36), radius=4, fill=body, outline=rim)
+        band, number = (6, 13, 33, 30), "135"
     draw.rectangle(band, fill=label)
-    draw.text(((band[0] + band[2]) // 2, (band[1] + band[3]) // 2), number,
-              font=ImageFont.load_default(size=16), fill="#171717", anchor="mm")
+    if labeled:
+        draw.text(((band[0] + band[2]) // 2, (band[1] + band[3]) // 2), number,
+                  font=ImageFont.load_default(size=16), fill="#171717", anchor="mm")
     return icon.tobytes()
 
 
@@ -238,7 +234,8 @@ def package_covers(destination, stocks):
               f"export const FILM_FORMAT_ICON_WIDTH = {FORMAT_ICON_WIDTH};"]
     row_covers = (Image.frombytes("RGBA", (COVER_SIZE, COVER_SIZE), rgba)
                   .resize((ROW_ICON_SIZE, ROW_ICON_SIZE), Image.Resampling.LANCZOS).tobytes() for rgba in covers)
-    for key, images in (("covers", covers), ("rowCovers", row_covers), ("formats", map(format_icon, (False, True)))):
+    formats = tuple(format_icon(medium, labeled) for labeled in (True, False) for medium in (False, True))
+    for key, images in (("covers", covers), ("rowCovers", row_covers), ("formats", formats)):
         output.append(f"const {key}: readonly string[] = [")
         for rgba in images:
             output.append(f'  "{base64.b64encode(zlib.compress(rgba, 9)).decode()}",')
@@ -257,8 +254,8 @@ export function filmEdgeCoverRgba(index: number, row = false): Uint8Array {
   return unpack((row ? rowCovers : covers)[index]);
 }
 
-export function filmEdgeFormatRgba(medium: boolean): Uint8Array {
-  return unpack(formats[Number(medium)]);
+export function filmEdgeFormatRgba(medium: boolean, labeled = true): Uint8Array {
+  return unpack(formats[Number(medium) + (labeled ? 0 : 2)]);
 }
 """])
     (destination / "filmedge-covers.ts").write_text("\n".join(output))

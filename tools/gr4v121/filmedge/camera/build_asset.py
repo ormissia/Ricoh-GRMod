@@ -115,7 +115,7 @@ def build_asset(output, ft, zig, out):
     write_art(output)
     flags.extend(["-I", output])
     capture = ("capture_encoder.c", "capture_owner.c", "capture_input.c", "capture_stock.c",
-               "review_screen.c", "review_first.c", "pending_review.c", "pending_playback.c", "gr_border.c")
+               "review_screen.c", "review_first.c", "pending_review.c", "pending_playback.c", "gr_border.c", "live_preview.c")
     objects = []
     for src in [*(HERE / name for name in capture), *render_sources(ft)]:
         obj = directory / (src.stem + ".o")
@@ -143,7 +143,7 @@ if __name__ == "__main__":
     cli.add_argument("--archives", type=Path, help="cache for the verified FreeType source archive")
     cli.add_argument("--ts", type=Path, default=OUT, help="destination TypeScript module")
     cli.add_argument("--check-pages", nargs="+", type=Path, help="also run the host frame check on these GFE1 pages")
-    cli.add_argument("--gr-previews", action="store_true", help="regenerate the eight GR menu previews with the host renderer")
+    cli.add_argument("--gr-previews", action="store_true", help="regenerate the GR camera and App previews with the host renderer")
     args = cli.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)

@@ -121,27 +121,19 @@ static unsigned sample(const uint8_t *a, const uint8_t *b, unsigned qx, unsigned
     return (first * (256 - fy) + second * fy + 32768) >> 16;
 }
 
-int gr135_preview422(const GrFrame422 *src, GrFrame422 *dst, FilmRect *active) {
-    if (!valid_frame(src) || !valid_frame(dst) || !active || src->width > 65535 || src->height > 65535 ||
-        dst->width > 65535 || dst->height > 65535)
-        return 0;
-    unsigned w = dst->width, h = dst->height;
-    if ((uint64_t)w * src->height > (uint64_t)h * src->width)
-        w = ((uint64_t)h * src->width + src->height / 2) / src->height;
-    else
-        h = ((uint64_t)w * src->height + src->width / 2) / src->width;
-    if (!w || !h)
-        return 0;
-    unsigned left = (dst->width - w) / 2, top = (dst->height - h) / 2;
-    *active = (FilmRect){(int)left, (int)top, (int)w, (int)h};
+static void resample422(const GrFrame422 *src, GrFrame422 *dst, unsigned left, unsigned top,
+                        unsigned w, unsigned h) {
     const int64_t dx = ((int64_t)src->width << 16) / w;
     const int64_t dy = ((int64_t)src->height << 16) / h;
     int64_t sy = dy / 2 - 32768;
+    int padded = w != dst->width || h != dst->height;
     for (unsigned row = 0; row < dst->height; ++row) {
         uint8_t *y = dst->y + (size_t)row * dst->stride;
         uint8_t *c = dst->cbcr + (size_t)row * dst->stride;
-        memset(y, 0, dst->width);
-        memset(c, 128, dst->width);
+        if (padded) {
+            memset(y, 0, dst->width);
+            memset(c, 128, dst->width);
+        }
         if (row < top || row >= top + h)
             continue;
         unsigned qy = position_q8(sy, src->height), y0 = qy >> 8;
@@ -166,5 +158,29 @@ int gr135_preview422(const GrFrame422 *src, GrFrame422 *dst, FilmRect *active) {
         }
         sy += dy;
     }
+}
+
+static int resize_views(const GrFrame422 *src, const GrFrame422 *dst) {
+    return valid_frame(src) && valid_frame(dst) && src->width <= 65535 && src->height <= 65535 &&
+           dst->width <= 65535 && dst->height <= 65535;
+}
+
+int gr422_resize(const GrFrame422 *src, GrFrame422 *dst) {
+    if (!resize_views(src, dst)) return 0;
+    resample422(src, dst, 0, 0, dst->width, dst->height);
+    return 1;
+}
+
+int gr135_preview422(const GrFrame422 *src, GrFrame422 *dst, FilmRect *active) {
+    if (!active || !resize_views(src, dst)) return 0;
+    unsigned w = dst->width, h = dst->height;
+    if ((uint64_t)w * src->height > (uint64_t)h * src->width)
+        w = ((uint64_t)h * src->width + src->height / 2) / src->height;
+    else
+        h = ((uint64_t)w * src->height + src->width / 2) / src->width;
+    if (!w || !h) return 0;
+    unsigned left = (dst->width - w) / 2, top = (dst->height - h) / 2;
+    *active = (FilmRect){(int)left, (int)top, (int)w, (int)h};
+    resample422(src, dst, left, top, w, h);
     return 1;
 }

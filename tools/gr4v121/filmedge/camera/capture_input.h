@@ -3,6 +3,7 @@
 #define GR135_CAPTURE_INPUT_H
 #include "frame422.h"
 #include "gr_border.h"
+#include "live_preview.h"
 #include <stdint.h>
 
 typedef struct {
@@ -64,7 +65,18 @@ typedef struct {
 
 int gr135_plan_border(Gr135ShotPlan *plan, const void *shot, unsigned selection, Gr135Bytes bank,
                       unsigned source_width, unsigned source_height);
+int gr135_border_layout(Gr135ShotPlan *plan, unsigned selection, Gr135Bytes bank,
+                       unsigned width, unsigned height, unsigned orientation);
+GrBorderExposure gr135_apex_exposure(const uint32_t apex[3], const GrExposureTables *tables);
 GrBorderExposure gr135_capture_exposure(const void *shot, const GrExposureTables *tables);
+int gr135_fit_live(const GrLiveRequest *request, Gr135Bytes stock);
+typedef struct {
+    uint32_t *bands;
+    unsigned selection, photo_width, photo_height;
+} GrLiveFilmCache;
+
+void gr135_draw_live(const GrLiveBorder *live, Gr135Bytes stock, const GrExposureTables *tables,
+                     GrLiveFilmCache *cache, FilmMemory memory);
 
 typedef struct {
     void *(*image_pool)(void);
@@ -74,7 +86,7 @@ typedef struct {
     FilmMemory raster_memory;
     /* Executes this recipe's unmodified kind-4 SetBufferAddress with the original image dimensions. */
     int (*restore_original_layout)(void *context, void *recipe, const void *shot, const uint8_t *jpeg_base);
-    void (*preview_ready)(void *context, const GrFrame422 *screen, FilmRect active);
+    int (*preview_ready)(void *context, const GrFrame422 *screen, FilmRect active);
     /* Calls the normal encoder body after its date/grain handlers. Returns after completion. */
     uintptr_t (*execute)(void *encoder, const Gr135JpegArgs *args);
     void *restore_context;

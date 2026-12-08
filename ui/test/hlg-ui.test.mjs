@@ -120,6 +120,7 @@ afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals()
 
 const flush = () => vi.advanceTimersByTimeAsync(500);
 const cameraStocks = ['ilford_hp5_plus_400', 'fujifilm_velvia_50', 'kodak_portra_400'];
+const grOrder = [8, 3, 1, 4, 5, 6, 7, 2];
 
 describe('Borders for the GR IV HDF', () => {
   it('shows the border menu and its status on the HDF extras page', async () => {
@@ -148,11 +149,12 @@ describe('Borders for the GR IV HDF', () => {
     expect(store.getState().confirm.lines).toEqual([`${i18n.t('navFilmEdge135')} · GR`]);
     store.answerConfirm(true);
     await pending;
-    expect(mocks.engine.build.mock.calls[0][3]).toMatchObject({ filmEdge135: true, filmEdge135Stocks: [] });
+    expect(mocks.engine.build.mock.calls[0][3]).toMatchObject({ filmEdge135: true, filmEdge135Stocks: [],
+      filmEdgeGrOrder: [1, 2, 3, 4, 5, 6, 7, 8] });
   });
 
   it('restores the ordered selection and builds it as the only change', async () => {
-    store.setFilmEdge135(true, [cameraStocks[0], cameraStocks[1], cameraStocks[0], 'unknown', cameraStocks[2]]);
+    store.setFilmEdge135(true, [cameraStocks[0], cameraStocks[1], cameraStocks[0], 'unknown', cameraStocks[2]], grOrder);
     await flush();
     vi.resetModules();
     store = await import('../src/store');
@@ -161,13 +163,14 @@ describe('Borders for the GR IV HDF', () => {
     expect(store.filmEdge135On()).toBe(true);
     expect(store.extrasOn()).toBe(true);
     expect(store.getState().filmEdge135Stocks).toEqual(cameraStocks);
+    expect(store.getState().filmEdgeGrOrder).toEqual(grOrder);
     const pending = store.outputFirmware({ kind: 'folder' });
     await flush();
     expect(store.getState().confirm.lines).toEqual([`${i18n.t('navFilmEdge135')} · Ilford HP5 Plus 400 → Fujifilm Velvia 50 → Kodak Portra 400`]);
     store.answerConfirm(true);
     await pending;
     const options = mocks.engine.build.mock.calls[0][3];
-    expect(options).toMatchObject({ filmEdge135: true, filmEdge135Stocks: cameraStocks });
+    expect(options).toMatchObject({ filmEdge135: true, filmEdge135Stocks: cameraStocks, filmEdgeGrOrder: grOrder });
     expect(options.hdrGainMap).toBeUndefined();
   });
 

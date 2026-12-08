@@ -159,7 +159,9 @@ int gr135_capture_failed_batch(const void *photo_packet) {
 void gr135_capture_release(Gr135Bridge *b, const void *shot) {
     Gr135CaptureOwner *o = find(b, shot);
     if (o) {
-        gr135_review_retire(&b->review, o->review_shot);
+        /* A finished preview owns its pixels through the queued file write. */
+        if (__atomic_load_n(&o->encoded.state, __ATOMIC_ACQUIRE) != GR135_FRAMED)
+            gr135_review_retire(&b->review, o->review_shot);
         /* Reuse a failed exposure only if no later photo has taken a number. */
         if (o->pending_counter) {
             uint32_t after = o->exposure + 1;

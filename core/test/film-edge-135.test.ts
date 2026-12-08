@@ -7,6 +7,8 @@ import { Engine, fw, type BuildOptions } from '../src';
 import * as gr4v120 from '../src/fw/gr4v120';
 import * as gr4v121 from '../src/fw/gr4v121';
 import { branchWord } from '../src/fw/gr4v120/aspect/arm';
+import { Patch } from '../src/fw/gr4v120/aspect/build';
+import { filmEdgeMenu } from '../src/fw/gr4v120/aspect/filmedge-menu';
 import { FILMEDGE_CATALOG } from '../src/fw/gr4v121/aspect/filmedge-catalog';
 import { FILM_FORMAT_ICON_WIDTH, FILM_ROW_ICON_SIZE, filmEdgeCoverIndex, filmEdgeCoverRgba, filmEdgeFormatRgba } from '../src/fw/gr4v121/aspect/filmedge-covers';
 import { FILM_PREVIEW_WIDTH, FILM_PREVIEW_HEIGHT, filmEdgePreviewIndex, filmEdgePreviewRgba } from '../src/fw/gr4v121/aspect/filmedge-previews';
@@ -17,6 +19,13 @@ const stockPath = process.env.GRMOD_GR4_121_FIRMWARE
   || fileURLToPath(new URL('../testdata/private/official121.bin', import.meta.url));
 const all = FILMEDGE_CATALOG.map((stock) => stock.id);
 const three = ['ilford_hp5_plus_400', 'fujifilm_xtra_400', 'kodak_portra_400'];
+const grOrder = [8, 3, 1, 4, 5, 6, 7, 2];
+
+it('writes the GR picker row bank in the custom style order', () => {
+  const patch = new Patch(new Uint8Array());
+  const menu = filmEdgeMenu(patch, [], grOrder);
+  expect([...patch.read(patch.word(menu.context + 12), grOrder.length)]).toEqual(grOrder);
+});
 
 it('keeps the 121 catalog numbers used by settings and saved firmware recipes', () => {
   expect(createHash('sha256').update(JSON.stringify(all.slice(0, 121))).digest('hex'))
@@ -112,13 +121,14 @@ describe.skipIf(!existsSync(stockPath))('GR IV HDF 1.21 film borders', () => {
   it('advertises the option and requires a boolean and a valid selection', async () => {
     expect(engine.info.features.filmEdge135).toBe(true);
     for (const opts of [{ filmEdge135: 'yes' }, { filmEdge135: true, filmEdge135Stocks: 'stock' },
-      { filmEdge135: true, filmEdge135Stocks: [all[0], all[0]] }]) {
+      { filmEdge135: true, filmEdge135Stocks: [all[0], all[0]] },
+      { filmEdge135: true, filmEdgeGrOrder: [1, 2, 3, 4, 5, 6, 7, 7] }]) {
       await expect(engine.buildFirmware([], [], [], opts as BuildOptions)).rejects.toMatchObject({ code: 'bad-edit' });
     }
   });
 
   it('builds and reads back GR borders without a film stock', async () => {
-    const options = { filmEdge135: true, filmEdge135Stocks: [] };
+    const options = { filmEdge135: true, filmEdge135Stocks: [], filmEdgeGrOrder: grOrder };
     const result = await engine.buildFirmware([], [], [], options);
     expect(Object.values(result.checks).every(Boolean)).toBe(true);
     expect(result.features).toMatchObject(options);
@@ -135,7 +145,8 @@ describe.skipIf(!existsSync(stockPath))('GR IV HDF 1.21 film borders', () => {
     expect(Object.values(result.checks).every((check) => check === true)).toBe(true);
     expect(result.features).toMatchObject({ filmEdge135: true, filmEdge135Stocks: expected });
     const summary = await engine.inspect(result.file);
-    expect(summary).toMatchObject({ kind: 'modified', verified: true, filmEdge135: true, filmEdge135Stocks: expected });
+    expect(summary).toMatchObject({ kind: 'modified', verified: true, filmEdge135: true, filmEdge135Stocks: expected,
+      filmEdgeGrOrder: [1, 2, 3, 4, 5, 6, 7, 8] });
     expect(summary.hdrGainMap).toBe(hdrGainMap || undefined);
     expect(summary.hlgPhoto).toBe(hlgPhoto || undefined);
 

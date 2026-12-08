@@ -1,7 +1,7 @@
 import { CAMERA_GRID, GRID_LINE_COUNT, MAX_EXTRA_SLOTS, isCameraGrid } from '@grmod/core';
 import type { ClarityChange, CustomGrid, SoftFocusRequest, SoftFocusStrength } from '@grmod/core';
 import { t } from '../i18n';
-import { savedFilmEdgeStocks } from '../film-edge';
+import { savedFilmEdgeStocks, savedGrBorderOrder } from '../film-edge';
 import { State, hlgPhotoActive, hlgPhotoOffered, set, state, toast } from './core';
 import { scheduleSave } from './families';
 import { hasLookLayout } from './looks';
@@ -52,10 +52,11 @@ export function hdrOn(s: State = state): boolean { return !!s.hdr && !!s.info?.f
 export function filmEdge135Offered(s: State = state): boolean {
   return s.model === 'HDF' && !!s.info?.features.filmEdge135;
 }
-export function setFilmEdge135(filmEdge135: boolean, stocks?: readonly string[]): void {
+export function setFilmEdge135(filmEdge135: boolean, stocks?: readonly string[], grOrder?: readonly number[]): void {
   if (filmEdge135 && !filmEdge135Offered()) return;
   const filmEdge135Stocks = filmEdge135 && stocks ? savedFilmEdgeStocks(stocks) : state.filmEdge135Stocks;
-  set({ filmEdge135, filmEdge135Stocks }); scheduleSave();
+  const filmEdgeGrOrder = filmEdge135 && grOrder ? savedGrBorderOrder(grOrder) : state.filmEdgeGrOrder;
+  set({ filmEdge135, filmEdge135Stocks, filmEdgeGrOrder }); scheduleSave();
 }
 export function filmEdge135On(s: State = state): boolean { return s.filmEdge135 && filmEdge135Offered(s); }
 export function setHlgPhoto(hlgPhoto: boolean): void {

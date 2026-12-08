@@ -21,9 +21,9 @@ uint32_t gr135_review_accept(Gr135ReviewCache *cache);
 void gr135_review_retire(Gr135ReviewCache *cache, uint32_t shot);
 uint32_t gr135_review_latest(const Gr135ReviewCache *cache);
 uint32_t gr135_review_sequence(const Gr135ReviewCache *cache);
-void gr135_review_publish(Gr135ReviewCache *cache, uint32_t shot, const GrFrame422 *frame, FilmRect active,
-                          unsigned orientation, void *pool, void *(*allocate)(void *, uint32_t, uint32_t),
-                          void (*release)(void *, void *));
+int gr135_review_publish(Gr135ReviewCache *cache, uint32_t shot, const GrFrame422 *frame, FilmRect active,
+                         unsigned orientation, void *pool, void *(*allocate)(void *, uint32_t, uint32_t),
+                         void (*release)(void *, void *));
 /* The reader owns the pixels until it drops the lease, even if capture accepts a new photo. */
 Gr135ReviewSlot *gr135_review_take(Gr135ReviewCache *cache, uint32_t shot);
 void gr135_review_drop(Gr135ReviewCache *cache, Gr135ReviewSlot *slot);

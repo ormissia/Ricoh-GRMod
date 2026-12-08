@@ -32,9 +32,8 @@
  * grid's two bytes, when not zero): bit 6, subject recognition for photo AF (`subjectaf.ts`). Fifth byte (bit 7 of the
  * fourth): bit 3, Handheld Night (`handnight.ts`); bit 4, the focus distance while autofocusing (`afdist.ts`); bit 5,
  * interface theme Modern (`uiskin/`); bit 6, HLG Photo; bit 7, 135 film borders (GR IV HDF 1.21).
- * With film borders, the following byte counts the one-byte stock numbers in camera-menu order.
- * A build without them reads as before; earlier programs do not take a record with
- * this byte set.
+ * With film borders, the low seven bits of the following byte count the stock numbers in menu order.
+ * Its high bit marks eight GR style IDs after the stock numbers.
  *
  * Power-off pictures (`shutdown.ts`) also add files to the RES section, the last one: their records
  * (two container frames each) are inserted after RES_ANCHOR, and the section's file count grows.
@@ -53,7 +52,7 @@ import { RES_ANCHOR, SHUTDOWN_MAX_PICTURES, shutdownFiles } from './shutdown';
 import { readRes, resRecords } from './res';
 import { adr, release } from '../target';
 import { FILMEDGE_CATALOG } from '../../gr4v121/aspect/filmedge-catalog';
-import { filmEdgeChoices } from '../../gr4v121/aspect/filmedge-selection';
+import { GR_BORDER_IDS, filmEdgeChoices, grBorderChoices, isGrBorderOrder } from '../../gr4v121/aspect/filmedge-selection';
 
 const MAGIC_STEM = 'GRMODAR';
 const MAGIC_LENGTH = MAGIC_STEM.length + 1;
@@ -150,6 +149,7 @@ const FEATURE5_MODERN_THEME = 32;
 /** Fifth feature byte: bit 6, BT.2100 HLG Photo slot (`hlg.ts`). */
 const FEATURE5_HLG_PHOTO = 64;
 const FEATURE5_FILM_EDGE_135 = 128;
+const FILM_EDGE_GR_ORDER = 0x80;
 
 /**
  * `u8 count, then per ratio: u8 length + ratio text, u8 length + name`, (revision 3: `u8 features`),
@@ -206,7 +206,10 @@ function encodeRecord(specs: readonly RatioSpec[], revision: BuildRevision, feat
     if (f5) bytes.push(f5);
     if (features.filmEdge135) {
       const choices = filmEdgeChoices(features.filmEdge135Stocks);
-      bytes.push(choices.length, ...choices);
+      const order = grBorderChoices(features.filmEdgeGrOrder);
+      const custom = order.some((id, i) => id !== GR_BORDER_IDS[i]);
+      bytes.push(choices.length | (custom ? FILM_EDGE_GR_ORDER : 0), ...choices);
+      if (custom) bytes.push(...order);
     }
   }
   while (bytes.length % 4) bytes.push(0);
@@ -361,13 +364,19 @@ function parseRecord(rtos: Uint8Array): ParsedRecord | null {
             if (f5 === 0) return null;
             if (f5 & FEATURE5_FILM_EDGE_135) {
               if (release !== '1.21' || p >= rec.length) return null;
-              const count = rec[p++];
-              if (count > FILMEDGE_CATALOG.length || p + count > rec.length) return null;
+              const selection = rec[p++];
+              const count = selection & 0x7f;
+              const grCount = selection & FILM_EDGE_GR_ORDER ? GR_BORDER_IDS.length : 0;
+              if (count > FILMEDGE_CATALOG.length || p + count + grCount > rec.length) return null;
               const choices = rec.subarray(p, p + count);
               if (choices.some((c) => !c || c > FILMEDGE_CATALOG.length) || new Set(choices).size !== count) return null;
               p += count;
               features.filmEdge135 = true;
               features.filmEdge135Stocks = Array.from(choices, (choice) => FILMEDGE_CATALOG[choice - 1].id);
+              const order = grCount ? Array.from(rec.subarray(p, p + grCount)) : [...GR_BORDER_IDS];
+              if (!isGrBorderOrder(order)) return null;
+              p += grCount;
+              features.filmEdgeGrOrder = order;
             }
             if (f5 & FEATURE5_HLG_PHOTO) features.hlgPhoto = true;
             const totalSlots = extraSlots + (features.hlgPhoto ? 1 : 0);

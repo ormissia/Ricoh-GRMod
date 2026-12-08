@@ -22,5 +22,6 @@ int gr422_matte(const GrFrame422 *source, GrFrame422 *destination, FilmRect phot
 
 /* The caller owns disjoint image planes and publishes the destination only on success. */
 int gr135_frame422(Film135 *film, const GrFrame422 *source, GrFrame422 *destination);
+int gr422_resize(const GrFrame422 *source, GrFrame422 *destination);
 int gr135_preview422(const GrFrame422 *framed, GrFrame422 *destination, FilmRect *active);
 #endif

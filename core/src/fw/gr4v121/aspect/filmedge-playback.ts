@@ -12,7 +12,8 @@ export function installPendingFilmPlayback(p: Patch, ctx: number, module: number
   const before = (n: number, tail: string) => arm(`
     push {r0-r3, ip, lr}; ${op(n)}; pop {r0-r3, ip, lr}; ${tail}`);
 
-  hook(0x5325841c, 0x53258098, false, before(30, 'b #0x53258098'), 'Bind pending preview to the Play button');
+  // The Play switch releases with raw event 0x1d (logical action 0x15).
+  hook(0x5325879c, 0x53258098, false, before(30, 'b #0x53258098'), 'Bind pending preview to the Play button');
   const start = arm(`
     push {r0, r1, r4, lr}; ${op(31)}; mov r2, r0
     pop {r0, r1, r4, lr}; b #0x53193950`);
@@ -27,29 +28,55 @@ export function installPendingFilmPlayback(p: Patch, ctx: number, module: number
     pop {r0-r3, ip, lr}; b #0x5325e950`);
   hook(0x532634c4, 0x5325e950, true, postInit, 'Carry the Play generation into the first album request');
   const initialize = arm(`
-    push {r0-r2, r4, r5, lr}; mov r2, r7; ldr r3, [fp, #-0x40]; ${op(34)}
-    ldr r0, [sp]; ldr r1, [sp, #4]; ldr r2, [sp, #8]; bl #0x536bc47c; mov r4, r0; ${op(38)}
-    mov r0, r4; add sp, sp, #12; pop {r4, r5, pc}`);
-  hook(0x536c1988, 0x536bc47c, true, initialize, 'Recover the generation before native album setup');
-  hook(0x536ca60c, 0x536eb59c, true, before(36, 'b #0x536eb59c'), 'Display buffered preview before the album waits on media');
+    push {r4, lr}; sub sp, sp, #8; ldr ip, [fp, #-0x40]; str ip, [sp]
+    mov r2, r0; mov r3, r7; ${op(34)}; add sp, sp, #8; pop {r4, pc}`);
+  hook(0x536c1988, 0x536bc47c, true, initialize, 'Defer album setup while the exact capture is writing');
+  hook(0x536c1974, 0x536bc504, true, before(46, 'b #0x536bc504'), 'Drop deferred album setup when leaving playback');
+  for (const [site, original] of [[0x536c1adc, 0x536bc614], [0x536c19e0, 0x536bc68c], [0x536c19ec, 0x536bc70c]]) {
+    const browse = arm(`push {r0-r3, ip, lr}; mov r2, r0; ${op(47)}; pop {r0-r3, ip, lr}; b #${original}`);
+    hook(site, original, true, browse, 'Resume deferred album setup for native browsing');
+  }
   const single = arm(`
-    push {r0, r1, r4, lr}; mov r2, r1; ${op(35)}
-    ldr r0, [sp]; ldr r1, [sp, #4]; bl #0x536c0658; mov r4, r0; ${op(38)}
-    mov r0, r4; add sp, sp, #8; pop {r4, pc}`);
-  hook(0x536c15f4, 0x536c0658, true, single, 'Match preview to the original single-picture request');
+    push {r4, lr}; mov r2, r0; mov r3, r1; ${op(35)}; pop {r4, pc}`);
+  hook(0x536c15f4, 0x536c0658, true, single, 'Present the pending capture before loading its file');
+  const refresh = arm(`
+    push {r0-r3, ip, lr}; ${op(38)}; cmp r0, #0; pop {r0-r3, ip, lr}
+    bxne lr; b #${start}`);
+  hook(0x53196964, 0x53193950, true, refresh, 'Leave pending playback retries to the single-picture timer');
+  const tick = arm(`
+    push {r0-r3, ip, lr}; ldr ip, [r4, #0x124]; cmp ip, #0x04000001; bne rearm
+    ${op(36)}; cmp r0, #0; beq rearm
+    mov r2, r0; mov r0, r4; mov r1, #2; bl #0x53193950
+    rearm: pop {r0-r3, ip, lr}; b #0x53240cac`);
+  hook(0x53196968, 0x53240cac, true, tick, 'Retry a pending frame or load its completed file on the playback timer');
   const gate = arm(`
     push {r4, lr}; ${op(37)}; pop {r4, pc}`);
-  hook(0x536c9f18, 0x536c6680, true, gate, 'Prepare first frame and select its exact saved file');
+  hook(0x536c9f18, 0x536c6680, true, gate, 'Select the completed capture by its exact saved file');
+  const reply = arm(`
+    cmp r1, #1; bne #0x536c9b64
+    push {r0-r3, ip, lr}; ${op(48)}; cmp r0, #0; pop {r0-r3, ip, lr}
+    bxne lr; b #0x536c9b64`);
+  hook(0x536ca08c, 0x536c9b64, true, reply, 'Keep the preview while the completed capture reaches the album index');
+  const followup = arm(`
+    push {r0-r3, ip, lr}; ${op(49)}; cmp r0, #0; pop {r0-r3, ip, lr}
+    movne r0, #0; bxne lr; b #0x536c6470`);
+  hook(0x536c073c, 0x536c6470, true, followup, 'Suppress secondary display of an old album image during a retry');
+  const commit = arm(`
+    push {r0-r3, ip, lr}; mov r2, sp; ${op(42)}; add sp, sp, #20; pop {pc}`);
+  hook(0x536c6b6c, 0x536c33a4, true, commit, 'Cancel stale single playback before display submit');
   const lookup = arm(`
     push {r0-r3, ip, lr}; mov r2, sp; ${op(41)}; add sp, sp, #20; pop {pc}`);
   hook(0x536fea24, 0x53701868, false, lookup, 'Resolve the pending photo on the native Media task');
   const store = arm(`
     push {r0-r3, ip, lr}
-    ldr r2, [r1, #0x134]; add r3, r1, #0x480
-    ldrh ip, [r3, #8]; ldrh r1, [r3, #10]; orr ip, r1, ip, lsl #16
-    ldrb r3, [r3, #12]; sub sp, sp, #8; str ip, [sp]; ${op(40)}
-    add sp, sp, #8; pop {r0-r3, ip, lr}; b #0x538e42c0`);
+    ldr r2, [r1, #0x134]; mov r3, r1; ${op(40)}
+    pop {r0-r3, ip, lr}; b #0x538e42c0`);
   hook(0x538e6654, 0x538e42c0, true, store, 'Bind the pending capture to the assigned DCF file');
+  const written = arm(`
+    push {r4, lr}; mov r4, r0; bl #0x537d4598
+    push {r0, r1}; mov r3, r0; ldr r2, [r4, #0x10]; ${op(45)}
+    pop {r0, r1}; pop {r4, pc}`);
+  hook(0x538e3ad8, 0x537d4598, true, written, 'Signal the exact file write to the playback timer');
 
   const direction = 0x53193a6c;
   expectWord(p, direction, 0xe1a0c00d);

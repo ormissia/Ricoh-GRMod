@@ -15,6 +15,18 @@ export const GR_BORDER_STYLES = [
   ['Festive Overlay', '节日叠印', '節日疊印'],
 ] as const;
 
+export const GR_BORDER_IDS: readonly number[] = GR_BORDER_STYLES.map((_, i) => i + 1);
+
+export function isGrBorderOrder(order: unknown): order is number[] {
+  return Array.isArray(order) && order.length === GR_BORDER_IDS.length && GR_BORDER_IDS.every(id => order.includes(id));
+}
+
+export function grBorderChoices(order?: readonly number[]): number[] {
+  if (order === undefined) return [...GR_BORDER_IDS];
+  if (!isGrBorderOrder(order)) throw new FirmwareError('bad-edit', 'GR border order must contain each style once');
+  return [...order];
+}
+
 /** Zero is the camera's Off value. Reordering a build must not change a stock's saved number. */
 export function filmEdgeChoices(ids?: readonly string[]): number[] {
   if (ids === undefined) return FILMEDGE_CATALOG.map((_, i) => i + 1);

@@ -89,6 +89,8 @@ export const HDR_SWITCH_BYTE = adr(0x550832a8) + 4 + 0x10a;
 const OP_POST = 1;
 const OP_COUNT = 2;
 const OP_INFO = 3;
+const OP_LIVE_BORDER = 43;
+const OP_LIVE_FIT = 44;
 
 function fail(code: string, message: string): never {
   throw new FirmwareError(code, message);
@@ -288,9 +290,9 @@ function filmCaptureContext(patch: Patch, menu: FilmSettings, hdrGainMap: boolea
 export const HDR_CTX_MAGIC = 0x31524448;
 
 /**
- * Install the JPEG writer and return the pre-encode entry when film borders are selected.
+ * Install the JPEG writer and return the film capture and live drawing entries when needed.
  */
-export function installHdrGainMap(patch: Patch, diag = false, hlgStyle?: number, menu?: FilmSettings, hdrGainMap = true, stocks?: readonly string[]): number | undefined {
+export function installHdrGainMap(patch: Patch, diag = false, hlgStyle?: number, menu?: FilmSettings, hdrGainMap = true, stocks?: readonly string[]) {
   const filmEdge135 = !!menu;
   expectWord(patch, SLOT_INFO, GET_BLOCK_INFO);
   expectWord(patch, SLOT_COUNT, GET_BLOCK_COUNT);
@@ -419,8 +421,11 @@ export function installHdrGainMap(patch: Patch, diag = false, hlgStyle?: number,
   patch.setWord(SLOT_INFO, infoStub, filmEdge135 ? '135 film border: JPEG writer blocks' : 'HDR gain map: JPEG writer blocks');
   if (filmEdge135) {
     installFilmCaptureOwner(patch, ctx, mod);
-    return patch.append(a => assembleWords(
+    const capture = patch.append(a => assembleWords(
       `mov r3,r1; mov r2,r0; movw r0,#${lo(ctx)}; movt r0,#${hi(ctx)}; mov r1,#4; b #${mod}`, a), 16);
+    const liveEntry = (op: number) => patch.append(a => assembleWords(
+      `mov r2,r0; movw r0,#${lo(ctx)}; movt r0,#${hi(ctx)}; mov r1,#${op}; b #${mod}`, a), 16);
+    return { capture, drawLive: liveEntry(OP_LIVE_BORDER), fitLive: liveEntry(OP_LIVE_FIT) };
   }
 }
 

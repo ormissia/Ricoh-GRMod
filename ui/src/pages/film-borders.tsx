@@ -9,8 +9,10 @@ import { BORDER_FORMATS, FILMEDGE_CATALOG, filmEdgeStockName, grBorderNames, typ
 import { t } from '../i18n';
 import { rgbaToCanvas } from '../pixels';
 import { setFilmEdge135, useStore } from '../store';
+import { MenuOrderList } from './menu-order';
 
 const covers = import.meta.glob<string>('../assets/film-covers/{*,camera/*}.jpg', { eager: true, import: 'default' });
+const grPreviews = import.meta.glob<string>('../assets/gr-border-previews/*.jpg', { eager: true, import: 'default' });
 const sharedCovers: Partial<Record<string, string>> = {
   kodak_ektachrome_e100_2: 'kodak_ektachrome_100',
   kodak_portra_800_push1: 'kodak_portra_800',
@@ -43,17 +45,62 @@ function BorderSample({ title, selection }: { title: string; selection: BorderPr
       if (current && canvas.current) rgbaToCanvas(canvas.current, rgba, width, height);
     }).catch(() => { if (current) setFailed(true); });
     return () => { current = false; };
-  }, []); // The caller keys each sample by its format and style or stock.
+  }, []); // The caller keys the sample by its stock inside the selected format.
   return <figure className="film-border-sample" data-format={selection.format}>
-    {selection.format !== 'GR' && <figcaption>{title}</figcaption>}
+    <figcaption>{title}</figcaption>
     {failed ? <p role="status" className="small muted">{t('filmEdgePreviewFailed')}</p> :
       <canvas ref={canvas} role="img" aria-label={`${title} · ${t('preview')}`} />}
   </figure>;
 }
 
+function GrBorderSample({ style }: { style: number }) {
+  const [failed, setFailed] = useState(false);
+  return <figure className="film-border-sample gr-border-sample" data-format="GR">
+    {failed ? <p role="status" className="small muted">{t('filmEdgePreviewFailed')}</p> :
+      <img src={grPreviews[`../assets/gr-border-previews/${style}.jpg`]} alt={`${grBorderNames[style - 1]} · ${t('preview')}`}
+        width={1440} height={960} decoding="async" draggable={false} onError={() => setFailed(true)} />}
+  </figure>;
+}
+
+function movedOrder<T>(order: readonly T[], item: T, to: number): T[] | undefined {
+  const from = order.indexOf(item);
+  if (from < 0 || to < 0 || to >= order.length || from === to) return;
+  const next = [...order];
+  next.splice(from, 1);
+  next.splice(to, 0, item);
+  return next;
+}
+
+function GrBorders({ style, select, order, onChange }: {
+  style: number; select: (style: number) => void; order: number[]; onChange: (order: number[]) => void;
+}) {
+  return <>
+    <div className="gr-border-picker">
+      <fieldset className="gr-border-options">
+        <legend className="sr-only">GR</legend>
+        <MenuOrderList label={t('icViewOrder')} className="gr-border-order" activeId={String(style)}
+          moveTo={(key, to) => {
+            const next = movedOrder(order, Number(key), to);
+            if (next) onChange(next);
+          }}
+          items={order.map((id) => ({
+            id: String(id),
+            name: grBorderNames[id - 1],
+            content: <label>
+              <input type="radio" name="gr-border-style" checked={style === id} onChange={() => select(id)} />
+              <GrBorderLogo style={id - 1} />
+              <span>{grBorderNames[id - 1]}</span>
+            </label>,
+          }))} />
+      </fieldset>
+      <GrBorderSample key={style} style={style} />
+    </div>
+    <p className="small muted gr-border-note">{t('filmEdgeGrIncluded', { n: order.length })}</p>
+  </>;
+}
+
 function FilmStocks({ format, ids, onChange }: { format: FilmFormat; ids: string[]; onChange: (ids: string[]) => void }) {
   const [query, setQuery] = useState('');
-  const [moved, setMoved] = useState('');
   const [inspected, setInspected] = useState('');
   const catalog = format === '120' ? film120 : FILMEDGE_CATALOG;
   const available = new Set(catalog.map(({ id }) => id));
@@ -66,15 +113,11 @@ function FilmStocks({ format, ids, onChange }: { format: FilmFormat; ids: string
   const order = t('filmEdgeOrder', { n: ordered.length });
   const toggle = (id: string): void => onChange(selected.has(id) ? ids.filter((s) => s !== id) : [...ids, id]);
   const move = (id: string, to: number): void => {
-    const from = ordered.indexOf(id);
-    if (from < 0 || to < 0 || to >= ordered.length || from === to) return;
-    const next = [...ordered];
-    next.splice(from, 1);
-    next.splice(to, 0, id);
+    const next = movedOrder(ordered, id, to);
+    if (!next) return;
     // Reorder this format's stocks in their existing slots in the shared camera order.
     let i = 0;
     onChange(ids.map((stock) => available.has(stock) ? next[i++] : stock));
-    setMoved(t('lookOrderMoved', { name: filmEdgeStockName(id), n: to + 1 }));
   };
   return <>
     <div className="film-stock-columns">
@@ -102,35 +145,34 @@ function FilmStocks({ format, ids, onChange }: { format: FilmFormat; ids: string
           <button type="button" className="btn small" disabled={!ordered.length}
             onClick={() => onChange(ids.filter((id) => !available.has(id)))}>{t('filmEdgeClear')}</button>
         </div>
-        <ol className="film-stock-order" aria-label={order}>{ordered.map((id, i) => {
-          const name = filmEdgeStockName(id);
-          return <li key={id} draggable data-preview={id === preview || undefined} onMouseEnter={() => setInspected(id)} onFocus={() => setInspected(id)}
-            onDragStart={(e) => { e.dataTransfer.setData('application/x-grmod-film-stock', id); e.dataTransfer.effectAllowed = 'move'; }}
-            onDragOver={(e) => { if (e.dataTransfer.types.includes('application/x-grmod-film-stock')) e.preventDefault(); }}
-            onDrop={(e) => { e.preventDefault(); move(e.dataTransfer.getData('application/x-grmod-film-stock'), i); }}>
-            <span className="film-stock-rank" aria-hidden>{i + 1}</span><FilmStockCover id={id} format={format} /><span className="film-stock-name">{name}</span>
-            <button type="button" className="btn ghost icon-only small" disabled={!i} aria-label={`${t('lookOrderUp')} · ${name}`}
-              title={t('lookOrderUp')} onClick={() => move(id, i - 1)}>{Ico.up}</button>
-            <button type="button" className="btn ghost icon-only small" disabled={i + 1 === ordered.length}
-              aria-label={`${t('lookOrderDown')} · ${name}`} title={t('lookOrderDown')} onClick={() => move(id, i + 1)}>{Ico.down}</button>
-            <button type="button" className="btn ghost icon-only small" aria-label={`${t('remove')} · ${name}`}
-              title={t('remove')} onClick={() => toggle(id)}>{Ico.x}</button>
-          </li>;
-        })}</ol>
+        <MenuOrderList label={order} className="film-stock-order" activeId={preview} onInspect={setInspected} moveTo={move}
+          items={ordered.map((id, index) => {
+            const name = filmEdgeStockName(id);
+            return {
+              id, name,
+              content: <>
+                <span className="film-stock-rank" aria-hidden>{index + 1}</span>
+                <FilmStockCover id={id} format={format} />
+                <span className="film-stock-name">{name}</span>
+              </>,
+              action: <button type="button" className="btn ghost icon-only" aria-label={`${t('remove')} · ${name}`}
+                title={t('remove')} onClick={() => toggle(id)}>{Ico.x}</button>,
+            };
+          })} />
       </section>
     </div>
     <div className="film-stock-preview-space">{preview && <BorderSample key={preview} title={filmEdgeStockName(preview)} selection={{ format, stock: preview }} />}</div>
-    <span className="sr-only" aria-live="polite">{moved}</span>
   </>;
 }
 
-function FilmBorderMenu({ initial, stocks, close, apply }: {
-  initial: { format: BorderFormat; style: number }; stocks: string[]; close: () => void;
-  apply: (format: BorderFormat, ids: string[], style: number) => void;
+function FilmBorderMenu({ initial, stocks, grOrder, close, apply }: {
+  initial: { format: BorderFormat; style: number }; stocks: string[]; grOrder: number[]; close: () => void;
+  apply: (format: BorderFormat, ids: string[], style: number, grOrder: number[]) => void;
 }) {
   const [format, setFormat] = useState(initial.format);
   const [style, setStyle] = useState(initial.style);
   const [ids, setIds] = useState(stocks);
+  const [order, setOrder] = useState(grOrder);
   const key = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key === 'Escape') { e.stopPropagation(); close(); return; }
     if (e.key !== 'Tab') return;
@@ -146,27 +188,14 @@ function FilmBorderMenu({ initial, stocks, close, apply }: {
         <legend className="sr-only">{t('navFilmEdge135')}</legend>
         {BORDER_FORMATS.map((item) => <label key={item} data-selected={format === item || undefined}>
           <input type="radio" name="border-format" checked={format === item} autoFocus={initial.format === item} onChange={() => setFormat(item)} />
-          <span>{item === 'off' ? t('filmEdgeOff') : item}</span>
+          <span>{item}</span>
         </label>)}
       </fieldset>
-      {format === 'GR' && <>
-        <div className="gr-border-picker">
-          <fieldset className="gr-border-options">
-            <legend className="sr-only">GR</legend>
-            {grBorderNames.map((name, i) => <label key={name} data-selected={style === i || undefined}>
-              <input type="radio" name="gr-border-style" checked={style === i} onChange={() => setStyle(i)} />
-              <GrBorderLogo style={i} />
-              <span>{name}</span>
-            </label>)}
-          </fieldset>
-          <BorderSample key={style} title={grBorderNames[style]} selection={{ format, style }} />
-        </div>
-        <p className="small muted gr-border-note">{t('filmEdgeGrIncluded', { n: grBorderNames.length })}</p>
-      </>}
-      {(format === '135' || format === '120') && <FilmStocks key={format} format={format} ids={ids} onChange={setIds} />}
+      {format === 'GR' ? <GrBorders style={style} select={setStyle} order={order} onChange={setOrder} /> :
+        <FilmStocks key={format} format={format} ids={ids} onChange={setIds} />}
       <div className="dialog-actions">
         <button type="button" className="btn" onClick={close}>{t('cancel')}</button>
-        <button type="button" className="btn primary" onClick={() => apply(format, ids, style)}>{t('done')}</button>
+        <button type="button" className="btn primary" onClick={() => apply(format, ids, style, order)}>{t('done')}</button>
       </div>
     </div>
   </div>, document.querySelector('.app') ?? document.body);
@@ -175,25 +204,24 @@ function FilmBorderMenu({ initial, stocks, close, apply }: {
 export function FilmBorders() {
   const enabled = useStore((s) => s.filmEdge135);
   const ids = useStore((s) => s.filmEdge135Stocks);
+  const order = useStore((s) => s.filmEdgeGrOrder);
   const [open, setOpen] = useState(false);
-  const [lastGroup, setLastGroup] = useState<Exclude<BorderFormat, 'off'>>();
-  const [lastStyle, setLastStyle] = useState(0);
+  const [lastGroup, setLastGroup] = useState<BorderFormat>();
+  const [lastStyle, setLastStyle] = useState<number>();
   const trigger = useRef<HTMLButtonElement>(null);
   const close = (): void => { setOpen(false); trigger.current?.focus(); };
-  const apply = (format: BorderFormat, stocks: string[], style: number): void => {
-    if (format !== 'off') {
-      setLastGroup(format);
-      setLastStyle(style);
-    }
-    setFilmEdge135(format !== 'off', stocks);
+  const apply = (format: BorderFormat, stocks: string[], style: number, grOrder: number[]): void => {
+    setLastGroup(format);
+    setLastStyle(style);
+    setFilmEdge135(true, stocks, grOrder);
     close();
   };
-  const initialFormat = enabled ? lastGroup ?? (ids.length ? '135' : 'GR') : 'off';
+  const initialFormat = lastGroup ?? (ids.length ? '135' : 'GR');
   const summary = enabled ? (ids.length ? t('filmEdgeOrder', { n: ids.length }) : 'GR') : t('filmEdgeOff');
   return <>
     <button type="button" className="capsule-open film-border-open" ref={trigger} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
       <span>{t('filmEdgeEdit')}</span><span className="muted film-border-summary">{summary}</span><span className="capsule-chev" aria-hidden>›</span>
     </button>
-    {open && <FilmBorderMenu initial={{ format: initialFormat, style: lastStyle }} stocks={ids} close={close} apply={apply} />}
+    {open && <FilmBorderMenu initial={{ format: initialFormat, style: lastStyle ?? order[0] }} stocks={ids} grOrder={order} close={close} apply={apply} />}
   </>;
 }

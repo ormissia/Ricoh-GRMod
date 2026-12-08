@@ -226,7 +226,7 @@ diff --git a/core/src/fw/gr4v120/aspect/adjslots.ts b/core/src/fw/gr4v120/aspect
    after(TOUCHABLE, `mov r1, #${n}; bl #${module + E.touchable_more}`, 'ADJ slots: icons that can be touched, slots 6..N');
    const taps = Array.from({ length: n - 5 }, (_, j) => stub(`ldrb r3, [r0, #0x1fc]; cmp r3, #${5 + j}; bxeq lr; mov r1, #${5 + j}; b #${TAP_SELECT}`));
    const tapTable = patch.append(u32le(taps.length ? taps : [0]), 4);
-@@ -503,3 +569,112 @@
+@@ -503,3 +569,115 @@
  
    if (options.menu !== false && n > 5) installMenu(patch, n);
  }
@@ -237,6 +237,7 @@ diff --git a/core/src/fw/gr4v120/aspect/adjslots.ts b/core/src/fw/gr4v120/aspect
 +const CROP = 0x13;
 +const H_ENTER = 0x00;
 +const H_LEAVE = 0x08;
++const H_TEXT = 0x10;
 +const H_DRAW = 0x18;
 +const H_IS_CURRENT = 0x20;
 +const H_SET = 0x28;
@@ -272,6 +273,7 @@ diff --git a/core/src/fw/gr4v120/aspect/adjslots.ts b/core/src/fw/gr4v120/aspect
 +  current: number;
 +  set: number;
 +  count: number;
++  text?: number;
 +  enter?: number;
 +  leave?: number;
 +}
@@ -289,7 +291,7 @@ diff --git a/core/src/fw/gr4v120/aspect/adjslots.ts b/core/src/fw/gr4v120/aspect
 +  if (functions !== fn || !(fn >= ADJ_OFFICIAL_FUNCTIONS && fn <= 0x1f) || (old === ADJ_TABLE) !== (fn === ADJ_OFFICIAL_FUNCTIONS)) fail('unexpected-layout', 'ADJ function table does not have the functions expected');
 +  const crop = patch.read(old + CROP * ADJ_RECORD, ADJ_RECORD);
 +  const cv = new DataView(crop.buffer);
-+  if (cv.getUint32(0x10, true) !== adr(0x531bb654) || cv.getUint32(0x38, true) !== 0 || cv.getUint32(0x3c, true) !== adr(0x531bdf1c) || cv.getUint32(0x40, true) !== 0) fail('unexpected-layout', 'Crop record of the ADJ table is not as expected');
++  if (cv.getUint32(H_TEXT, true) !== adr(0x531bb654) || cv.getUint32(H_TEXT + 4, true) !== 0 || cv.getUint32(0x38, true) !== 0 || cv.getUint32(0x3c, true) !== adr(0x531bdf1c) || cv.getUint32(0x40, true) !== 0) fail('unexpected-layout', 'Crop record of the ADJ table is not as expected');
 +  for (const off of [H_DRAW, H_IS_CURRENT, H_SET, H_COUNT]) if (cv.getUint32(off, true) === 0 || cv.getUint32(off + 4, true) !== 0) fail('unexpected-layout', 'Crop record of the ADJ table is not as expected');
 +  for (const off of [H_ENTER, H_ENTER + 4, H_LEAVE, H_LEAVE + 4]) if (cv.getUint32(off, true) !== 0) fail('unexpected-layout', 'Crop record of the ADJ table is not as expected');
 +
@@ -297,6 +299,7 @@ diff --git a/core/src/fw/gr4v120/aspect/adjslots.ts b/core/src/fw/gr4v120/aspect
 +  const rv = new DataView(record.buffer);
 +  rv.setUint32(H_ENTER, item.enter ?? 0, true);
 +  rv.setUint32(H_LEAVE, item.leave ?? 0, true);
++  if (item.text !== undefined) rv.setUint32(H_TEXT, item.text, true);
 +  rv.setUint32(H_DRAW, item.draw, true);
 +  rv.setUint32(H_IS_CURRENT, item.current, true);
 +  rv.setUint32(H_SET, item.set, true);
@@ -786,7 +789,7 @@ diff --git a/core/src/fw/gr4v120/aspect/brightauto.ts b/core/src/fw/gr4v120/aspe
 diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/build.ts
 --- a/core/src/fw/gr4v120/aspect/build.ts
 +++ b/core/src/fw/gr4v120/aspect/build.ts
-@@ -27,18 +27,30 @@
+@@ -27,18 +27,31 @@
  import type { RatioGeometry } from './geometry';
  import { RATIO_ICON_BYTES, RATIO_ICON_H, RATIO_ICON_W, drawRatioIcon } from './icon';
  import { linkNative } from './native-link';
@@ -797,8 +800,9 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
  import { DATESTAMP_BYTE, installDateStamp, installExposureOrientation, lookNames } from './datestamp';
  import { HDR_SWITCH_BYTE, installHdrGainMap } from './hdrgain';
 -import { hdrTopDraw, installDateStampMenu, installHdrMenu, installHdrStillLine } from './datestamp-menu';
-+import { filmEdgeChoices } from '../../gr4v121/aspect/filmedge-selection';
++import { filmEdgeChoices, grBorderChoices } from '../../gr4v121/aspect/filmedge-selection';
 +import { filmEdgeMenu, finishFilmEdgeSettings, installFilmEdgeAdj, installFilmEdgeMenu } from './filmedge-menu';
++import { installFilmLivePreview } from './filmedge-live';
 +import { FILMEDGE_CATALOG } from '../../gr4v121/aspect/filmedge-catalog';
 +import { StillLine, hdrStillLine, hdrTopDraw, installDateStampMenu, installHdrMenu, installStillLines } from './datestamp-menu';
 +import { installLampAdj, installLampAssets, installLampCore, installLampFn, installLampList, lampAdjFunction, lampStillLine } from './lamp';
@@ -821,7 +825,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
  import type { HalationLook } from './halation';
  import { installFactoryHidden, installLookOrder, validateLookLayout } from './looks';
  import type { LookLayout } from './looks';
-@@ -46,29 +58,45 @@
+@@ -46,29 +59,45 @@
  import { installShutdownMenu } from './shutdown';
  import { FIRST_ADDED_LOOK, installSettingsGuard } from './guard';
  import { installAdjSlots } from './adjslots';
@@ -875,7 +879,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
  export const LANGUAGES = 21;
  const ROW_STRIDE = TEXT_CAPACITY * 4;
  const NATIVE_ICON_CATALOG = adr(0x55014280);
-@@ -91,10 +119,10 @@
+@@ -91,10 +120,10 @@
    return id;
  }
  
@@ -889,10 +893,10 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
  }
  
  export interface RatioSpec {
-@@ -156,19 +184,23 @@
-   /** Supported by the GR IV HDF 1.21 program. */
+@@ -157,19 +186,23 @@
    filmEdge135?: boolean;
    filmEdge135Stocks?: string[];
+   filmEdgeGrOrder?: number[];
 +  /** Interface theme Modern (`uiskin/`): the camera's interface redrawn; 1.20 and 1.21. Absent or false: Original, the camera's own. */
 +  modernTheme?: boolean;
    /** ADJ lever slots, 6 to 8 (see `adjslots.ts`); absent or 5: the camera's five. */
@@ -916,7 +920,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
    /**
     * Live view of an added ratio shows the whole 3:2 frame, the part outside the ratio darkened
     * (see `shade.ts`); the photo is cropped as before. Needs at least one added ratio.
-@@ -178,54 +210,77 @@
+@@ -179,54 +212,77 @@
    ratioShadeTone?: ShadeTone;
    /** A learned Auto for Shadow Correction (see `shadowml.ts`); GR IV 1.11, 1.20 and 1.21. Off unless asked for. */
    shadowLearn?: boolean;
@@ -1011,7 +1015,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
  
  export interface AspectResult {
    revision: BuildRevision;
-@@ -388,7 +443,7 @@
+@@ -389,7 +445,7 @@
    for (let l = 0; l < LANGUAGES; l++) textRows.push(patch.readMapped(roots.getUint32(l * 4, true), TEXT_COUNT * 4));
    const rowsStart = TEXT_CATALOG + 0x100;
    const end = rowsStart + LANGUAGES * ROW_STRIDE;
@@ -1020,7 +1024,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
    patch.extendTo(end - BASE);
    patch.write(ICON_CATALOG, icons);
    const relocated: number[] = [];
-@@ -400,8 +455,15 @@
+@@ -401,8 +457,15 @@
    // language directory themselves.
    patch.setWord(adr(0x534013f8), movWord(0, ICON_CATALOG & 65535), 'use the extended icon catalog');
    patch.setWord(adr(0x534013fc), movWord(0, ICON_CATALOG >>> 16, true), 'use the extended icon catalog');
@@ -1038,7 +1042,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
    }
    for (const [low, high] of [[adr(0x535967cc), adr(0x535967d0)], [adr(0x53595db4), adr(0x53595dbc)]] as const) {
      patch.setWord(low, movWord(3, TEXT_CATALOG & 65535), 'extended language catalog, low half');
-@@ -432,7 +494,10 @@
+@@ -433,7 +496,10 @@
  // --------------------------------------------------------------------------------------------
  // crop_icons.py
  
@@ -1050,7 +1054,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
  
  function installIcons(patch: Patch, iconbin: Uint8Array, ratios: readonly RatioEntry[]): { iconbin: Uint8Array; ids: Map<number, number> } {
    const parts: Uint8Array[] = [iconbin];
-@@ -524,7 +589,7 @@
+@@ -525,7 +591,7 @@
    // Complete language rows again, now wide enough for the new names; every original entry is kept.
    let priorColumns = TEXT_CAPACITY;
    for (const site of patch.textBoundSites) priorColumns = Math.max(priorColumns, movImmediate(patch.word(site)) + 1);
@@ -1059,7 +1063,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
    for (const id of allIds) upper = Math.max(upper, textId(id));
    const columns = Math.max(priorColumns, upper + 1);
    const catalogs: Uint8Array[] = [];
-@@ -653,7 +718,7 @@
+@@ -654,7 +720,7 @@
    p.hook(adr(0x538b40ec), out);
    out = `push {r0-r3,ip,lr};mov r0,r3;bl #${get};cmp r0,#0;pop {r0-r3,ip,lr};movne r0,r3;bne #${adrHEX(0x538B41CC)};b #${p.target(adr(0x538b41b4))};`;
    p.hook(adr(0x538b41b4), out);
@@ -1068,7 +1072,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
    p.hook(adr(0x53664430), out);
    // Both callers select the cropped window only for their original 2..5 range; a computed window
    // is invisible if selector 0 copies the untouched full canvas instead.
-@@ -716,7 +781,7 @@
+@@ -717,7 +783,7 @@
    out = '';
    for (const row of rows) out += `cmp r2,#${row.id};beq ratio${row.id};`;
    out += adrText('cmp r2,#5;beq #0x5367298C;b #0x536728E8;');
@@ -1077,7 +1081,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
    p.hook(adr(0x536728e4), out);
    out = '';
    for (const row of rows) out += `cmp r2,#${row.id};beq ratio${row.id};`;
-@@ -737,8 +802,8 @@
+@@ -738,8 +804,8 @@
      out = '';
      for (const row of rows) out += `cmp ip,#${row.id};beq custom;`;
      out += `bic ip,ip,#4;b #${resume};custom:`;
@@ -1088,7 +1092,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
      out += adrText('ldr lr,[ip];str lr,[r1];ldr lr,[ip,#4];str lr,[r1,#4];b #0x53672668;');
      p.hook(entry, out);
    }
-@@ -824,7 +889,7 @@
+@@ -825,7 +891,7 @@
    const get = p.emit(lookup + 'mov r0,#0;bx lr;');
    // The native code at 0x53726698 divides s15 by the crop magnification; the other branch writes
    // it directly. Both contracts are kept.
@@ -1097,7 +1101,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
    p.hook(adr(0x537266e8), code);
    // r8 / sb are the source dimensions: exact known sizes first, then fit the ratio for anything else.
    code = `push {r0,r4-r7,r10,ip,lr};mov r0,r3;bl #${get};cmp r0,#0;beq old;mov r4,r0;mov r5,r8;mov r6,sb;`;
-@@ -958,7 +1023,7 @@
+@@ -959,7 +1025,7 @@
  function installState(patch: Patch, ratios: readonly RatioEntry[], activeBitmap: number): void {
    const priorSave = branchTarget(adr(0x533f3674), patch.word(adr(0x533f3674)));
    const priorLoad = branchTarget(adr(0x533f3254), patch.word(adr(0x533f3254)));
@@ -1106,7 +1110,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
    expectWord(patch, adr(0x5381d6bc), 0xe1a0c00d);
    // {identity, magnification (float bits), rectangle[4]} for the photo-info display.
    const rects: Uint8Array[] = [];
-@@ -1096,7 +1161,22 @@
+@@ -1097,7 +1163,22 @@
   * features this is `installRatios`, byte for byte. With features the revision is 3.
   */
  export function installExtensions(rtos: Uint8Array, iconbin: Uint8Array, ratios: readonly RatioEntry[], features: ExtensionFeatures, revision: BuildRevision = BUILD_REVISION, test: TestOptions = {}): AspectResult {
@@ -1130,7 +1134,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
    if (features.hlgPhoto !== undefined && typeof features.hlgPhoto !== 'boolean') fail('bad-edit', 'hlgPhoto must be boolean');
    const userSlots = features.extraSlots ?? [];
    const hlg = !!features.hlgPhoto;
-@@ -1106,9 +1186,16 @@
+@@ -1107,9 +1188,16 @@
    const shutdown = features.shutdown && features.shutdown.pictures.length > 0 ? features.shutdown : undefined;
    const cinema = (['CY', 'CG'] as const).filter((id) => features.cinemaHalation?.[id] === true);
    const adjSlots = features.adjSlots && features.adjSlots > 5 ? features.adjSlots : 0;
@@ -1148,7 +1152,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
    if (extra) revision = 3;
    if (revision !== 1 && revision !== 2 && revision !== 3) fail('internal', 'unknown build revision');
    if (rtos.length !== OFFICIAL_RTOS_LENGTH || iconbin.length !== OFFICIAL_ICONBIN_LENGTH) fail('unexpected-layout', 'RTOS or ICONBIN does not have the official length');
-@@ -1118,9 +1205,22 @@
+@@ -1119,15 +1207,29 @@
      if (r.id !== FIRST_CUSTOM_ID + i) fail('internal', 'ratio identities must be consecutive');
    });
    if (features.brightAuto !== undefined && ![true, false, 'bright', 'balanced'].includes(features.brightAuto)) fail('bad-edit', 'brightAuto must be boolean, bright or balanced');
@@ -1173,14 +1177,21 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
    const patch = new Patch(rtos);
    const ramCopy = new DataView(patch.read(BASE + 0x450, 12).buffer);
    if (ramCopy.getUint32(0, true) !== RAM.source || ramCopy.getUint32(4, true) !== RAM.destination || ramCopy.getUint32(8, true) !== RAM.length) {
-@@ -1134,33 +1234,87 @@
+     fail('unexpected-layout', 'start-up data copy is not where it was expected');
+   }
+   initializeScaffold(patch);
++  const borderOnLcd = filmChoices && features.ratioShade ? patch.append([0], 4) : 0;
+   let icons = iconbin;
+   if (ratios.length > 0) {
+     const installed = installIcons(patch, iconbin, ratios);
+@@ -1135,33 +1237,87 @@
      const menu = installMenu(patch, ratios, installed.ids);
      const { p, get, scale } = buildGeometry(patch, ratios);
      installDevelop(p, scale, ratios);
 -    if (features.ratioShade) installRatioShade(p, get, scale, features.ratioShadeTone ?? 'dark');
 +    // Test 084: how dark is chosen in the camera menu (`viewmenu.ts`); the tone of 1.11 does not apply.
 +    if (features.ratioShade) {
-+      installRatioShade(p, get, scale, shadeSetting(!!features.modernTheme));
++      installRatioShade(p, get, scale, shadeSetting(!!features.modernTheme), borderOnLcd);
 +      installShadePalette(patch, !!features.modernTheme);
 +    }
      installRaw(patch, ratios);
@@ -1213,7 +1224,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
    // 0.8.9: the HDR gain map's line in the still menu (one descriptor per model, with the date imprint's).
    const hdrDraw = features.hdrGainMap ? hdrTopDraw(patch, HDR_SWITCH_BYTE) : 0;
 +  const stillLines: StillLine[] = hdrDraw ? [hdrStillLine(hdrDraw)] : [];
-+  const filmMenu = filmChoices ? filmEdgeMenu(patch, filmChoices) : undefined;
++  const filmMenu = filmChoices ? filmEdgeMenu(patch, filmChoices, grBorderChoices(features.filmEdgeGrOrder)) : undefined;
 +  if (filmMenu) stillLines.push(filmMenu.line);
 +  if (lineOpts) {
 +    icons = installExposurePreviewAssets(patch, icons, lineOpts);
@@ -1271,7 +1282,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
      const style = CINEMA_STYLES[id];
      // The engine asks for it only with a preset (curves of its own: Toning does nothing then). The
      // check of a built file installs this on the official image too, to find the hook places.
-@@ -1168,9 +1322,10 @@
+@@ -1169,9 +1325,10 @@
      halation.push({ style, light: colour.ownCurves ? halationLight(colour.curves, colour.postQ9) : halationLight() });
    }
    // Last: the added slots compose with the monochrome looks' visibility check.
@@ -1284,7 +1295,7 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
      ...(hlg ? { neutralMaSlots: new Set([userSlots.length]) } : {}),
    });
    else if (features.lookLayout) {
-@@ -1178,30 +1333,92 @@
+@@ -1179,30 +1336,99 @@
      installLookOrder(patch, features.lookLayout.order);
      installFactoryHidden(patch, features.lookLayout.hidden);
    }
@@ -1296,8 +1307,9 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
 +  if (extendedJpeg && hlg) installExposureOrientation(patch);
    // After halation and the date imprint: wraps the JPEG step they hook at its entry.
 -  if (features.hdrGainMap) installHdrGainMap(patch, !!test.hdrDiag, hlgStyle);
-+  const filmCapture = extendedJpeg ? installHdrGainMap(patch, !!features.hdrGainMap && !!test.hdrDiag, hlgStyle,
++  const filmJpeg = extendedJpeg ? installHdrGainMap(patch, !!features.hdrGainMap && !!test.hdrDiag, hlgStyle,
 +    filmMenu, !!features.hdrGainMap, filmEdge135Stocks) : undefined;
++  const filmCapture = filmJpeg?.capture;
    if (hlgStyle !== undefined) installHlgHook(patch, hlgStyle);
    if (shutdown) icons = installShutdownMenu(patch, icons, shutdown.pictures, shutdown.factory);
    // After every other addition that copies the submenu or list table.
@@ -1372,20 +1384,26 @@ diff --git a/core/src/fw/gr4v120/aspect/build.ts b/core/src/fw/gr4v120/aspect/bu
 +  // menu line and what is appended after everything else. It moves the heap start and the end of the start-up zero fill.
 +  // With the Modern theme the theme comes first, then Handheld Night with the theme's compile of its module and its processing
 +  // screen on the theme's live view (uiskin/handnight.ts).
++  const adjBorderFunction = filmMenu ? lastAdj : undefined;
 +  if (features.handheldNight && features.modernTheme) {
-+    icons = installUiSkin(patch, icons, { handheldNight: true });
++    icons = installUiSkin(patch, icons, { handheldNight: true, adjBorderFunction });
 +    installUiSkinHandNight(patch, installHandNight(patch, UI_SKIN_HANDNIGHT_MODULE), UI_SKIN_LAST_ASSETS);
 +  } else {
 +    if (features.handheldNight) installHandNight(patch);
 +    // The Modern theme last: it redraws what the camera and the additions above show, and a build without it is unchanged.
-+    if (features.modernTheme) icons = installUiSkin(patch, icons);
++    if (features.modernTheme) icons = installUiSkin(patch, icons, { adjBorderFunction });
 +  }
 +  if (filmMenu) finishFilmEdgeSettings(patch, filmMenu);
++  if (filmMenu && filmJpeg) {
++    const liveActive = installFilmLivePreview(patch, filmMenu, lastAdj, filmJpeg, ratios,
++      !!features.modernTheme, hlgStyle);
++    if (borderOnLcd) patch.setWord(borderOnLcd, liveActive, 'ratio shade: active fitted border query');
++  }
    if (patch.length % 4 !== 0) fail('internal', 'image length is not a multiple of 4');
    if (BASE + patch.length >= APPEND_LIMIT) fail('too-many-ratios', 'the appended area would reach the RAM area');
 -  return { revision, rtos: patch.bytes(), iconbin: icons, ratios: [...ratios], words: patch.words, features: { ...(features.brightAuto ? { brightAuto: features.brightAuto === 'balanced' ? 'balanced' as const : 'bright' as const } : {}), adjSoftFocus: !!features.adjSoftFocus, ...(features.dateStamp ? { dateStamp: true } : {}), ...(features.monoUnlock ? { monoUnlock: true } : {}), ...(userSlots.length > 0 ? { extraSlots: [...userSlots] } : {}), ...(hlg ? { hlgPhoto: true } : {}), ...(shutdown ? { shutdown } : {}), ...(features.guard ? { guard: true } : {}), ...(cinema.length > 0 ? { cinemaHalation: Object.fromEntries(cinema.map((id) => [id, true])) } : {}), ...(features.lookLayout ? { lookLayout: features.lookLayout } : {}), ...(features.directFlash ? { directFlash: true } : {}), ...(features.hdrGainMap ? { hdrGainMap: true } : {}), ...(adjSlots > 0 ? { adjSlots } : {}), ...(features.batteryPercent ? { batteryPercent: true } : {}), ...(features.customGrid ? { customGrid: features.customGrid } : {}), ...(features.ratioShade ? { ratioShade: true, ...(features.ratioShadeTone && features.ratioShadeTone !== 'dark' ? { ratioShadeTone: features.ratioShadeTone } : {}) } : {}), ...(features.shadowLearn ? { shadowLearn: true } : {}) } };
 -}
-+  return { revision, rtos: patch.bytes(), iconbin: icons, ratios: [...ratios], words: patch.words, features: { ...(features.brightAuto ? { brightAuto: features.brightAuto === 'balanced' ? 'balanced' as const : 'bright' as const } : {}), adjSoftFocus: !!features.adjSoftFocus, ...(features.dateStamp ? { dateStamp: true } : {}), ...(features.monoUnlock ? { monoUnlock: true } : {}), ...(userSlots.length > 0 ? { extraSlots: [...userSlots] } : {}), ...(hlg ? { hlgPhoto: true } : {}), ...(shutdown ? { shutdown } : {}), ...(features.guard ? { guard: true } : {}), ...(cinema.length > 0 ? { cinemaHalation: Object.fromEntries(cinema.map((id) => [id, true])) } : {}), ...(features.lookLayout ? { lookLayout: features.lookLayout } : {}), ...(features.directFlash ? { directFlash: true } : {}), ...(features.hdrGainMap ? { hdrGainMap: true } : {}), ...(features.filmEdge135 ? { filmEdge135: true, filmEdge135Stocks } : {}), ...(adjSlots > 0 ? { adjSlots } : {}), ...(features.exposurePreview ? { exposurePreview: true } : {}), ...(features.softFocusMenu ? { softFocusMenu: true } : {}), ...(features.batteryPercent ? { batteryPercent: true } : {}), ...(features.customGrid ? { customGrid: features.customGrid } : {}), ...(features.framing ? { framing: features.framing } : {}), ...(features.ratioShade ? { ratioShade: true } : {}), ...(features.shadowLearn ? { shadowLearn: true } : {}), ...(features.filmGrain ? { filmGrain: true } : {}), ...(features.flashTtl ? { flashTtl: true } : {}), ...(features.videoAf ? { videoAf: true } : {}), ...(features.awbLearn ? { awbLearn: true } : {}), ...(features.movieExposure ? { movieExposure: true } : {}), ...(features.sensorShift ? { sensorShift: true } : {}), ...(features.movie4k ? { movie4k: true } : {}), ...(features.movieSr ? { movieSr: true } : {}), ...(features.constantLight ? { constantLight: true } : {}), ...(features.distanceFeet ? { distanceFeet: true } : {}) , ...(features.wbPerLook ? { wbPerLook: true } : {}), ...(features.halationAll ? { halationAll: true } : {}), ...(features.subjectAf ? { subjectAf: true } : {}), ...(features.lockProtect ? { lockProtect: true } : {}), ...(features.modernTheme ? { modernTheme: true } : {}), ...(features.afDistance ? { afDistance: true } : {}), ...(features.handheldNight ? { handheldNight: true } : {}) } };
++  return { revision, rtos: patch.bytes(), iconbin: icons, ratios: [...ratios], words: patch.words, features: { ...(features.brightAuto ? { brightAuto: features.brightAuto === 'balanced' ? 'balanced' as const : 'bright' as const } : {}), adjSoftFocus: !!features.adjSoftFocus, ...(features.dateStamp ? { dateStamp: true } : {}), ...(features.monoUnlock ? { monoUnlock: true } : {}), ...(userSlots.length > 0 ? { extraSlots: [...userSlots] } : {}), ...(hlg ? { hlgPhoto: true } : {}), ...(shutdown ? { shutdown } : {}), ...(features.guard ? { guard: true } : {}), ...(cinema.length > 0 ? { cinemaHalation: Object.fromEntries(cinema.map((id) => [id, true])) } : {}), ...(features.lookLayout ? { lookLayout: features.lookLayout } : {}), ...(features.directFlash ? { directFlash: true } : {}), ...(features.hdrGainMap ? { hdrGainMap: true } : {}), ...(filmMenu ? { filmEdge135: true, filmEdge135Stocks, filmEdgeGrOrder: filmMenu.grOrder } : {}), ...(adjSlots > 0 ? { adjSlots } : {}), ...(features.exposurePreview ? { exposurePreview: true } : {}), ...(features.softFocusMenu ? { softFocusMenu: true } : {}), ...(features.batteryPercent ? { batteryPercent: true } : {}), ...(features.customGrid ? { customGrid: features.customGrid } : {}), ...(features.framing ? { framing: features.framing } : {}), ...(features.ratioShade ? { ratioShade: true } : {}), ...(features.shadowLearn ? { shadowLearn: true } : {}), ...(features.filmGrain ? { filmGrain: true } : {}), ...(features.flashTtl ? { flashTtl: true } : {}), ...(features.videoAf ? { videoAf: true } : {}), ...(features.awbLearn ? { awbLearn: true } : {}), ...(features.movieExposure ? { movieExposure: true } : {}), ...(features.sensorShift ? { sensorShift: true } : {}), ...(features.movie4k ? { movie4k: true } : {}), ...(features.movieSr ? { movieSr: true } : {}), ...(features.constantLight ? { constantLight: true } : {}), ...(features.distanceFeet ? { distanceFeet: true } : {}) , ...(features.wbPerLook ? { wbPerLook: true } : {}), ...(features.halationAll ? { halationAll: true } : {}), ...(features.subjectAf ? { subjectAf: true } : {}), ...(features.lockProtect ? { lockProtect: true } : {}), ...(features.modernTheme ? { modernTheme: true } : {}), ...(features.afDistance ? { afDistance: true } : {}), ...(features.handheldNight ? { handheldNight: true } : {}) } };
 +}
 diff --git a/core/src/fw/gr4v120/aspect/datestamp-menu.ts b/core/src/fw/gr4v120/aspect/datestamp-menu.ts
 --- a/core/src/fw/gr4v120/aspect/datestamp-menu.ts
@@ -2508,21 +2526,135 @@ diff --git a/core/src/fw/gr4v120/aspect/facts.ts b/core/src/fw/gr4v120/aspect/fa
  
  /** Photo-info rectangle [width, height, left, top] (Q16 on the 45x30 plane) per crop step, ratio 3:2. */
  export const RECT_BASES: readonly (readonly number[])[] = [[2949120,1966080,0,0],[2354697,1569789,297212,198141],[1668913,1112609,640104,426736]];
+diff --git a/core/src/fw/gr4v120/aspect/filmedge-live.ts b/core/src/fw/gr4v120/aspect/filmedge-live.ts
+new file mode 100644
+--- /dev/null
++++ b/core/src/fw/gr4v120/aspect/filmedge-live.ts
+@@ -0,0 +1,108 @@
++// SPDX-License-Identifier: GPL-2.0-only
++import { FirmwareError } from '../../types';
++import { FILM_MENU_EXPORTS } from '../../gr4v121/aspect/filmedge-menu-code';
++import { assembleWords, branchTarget, branchWord } from './arm';
++import { OFFICIAL_RTOS_LENGTH, Patch, Program, expectWord, u16le, u32le, type RatioEntry } from './build';
++import { FACTORY } from './facts';
++import type { filmEdgeMenu } from './filmedge-menu';
++import { SCREEN_W, SCREEN_H } from './geometry';
++import { LOOK_STASH } from './lookstash';
++import { UI_SKIN_LAST_LIVE_REPORT } from './uiskin/liveview';
++import { UI_SKIN_LAST_RUNTIME_REPORT } from './uiskin/runtime';
++
++const LIVE_CONTROLLER = 0x53dc0d48;
++const ADJ_CONTROLLER = 0x53dcb420;
++const CANVAS = 0x53ecf928;
++const PREPARE = 0x535ab778;
++const DRAW_SITE = 0x53591aa0;
++const GROUP_DRAW = 0x53593c54;
++
++function liveAspects(p: Patch, ratios: readonly RatioEntry[]): number {
++  const sizes = Array<number>(256 * 2).fill(0);
++  for (const { id, screen } of FACTORY) sizes.splice(id * 2, 2, screen[2], screen[3]);
++  for (const { id, geometry: { screen } } of ratios) sizes.splice(id * 2, 2, screen.width, screen.height);
++  return p.append(u16le(sizes), 4);
++}
++
++export function installFilmLivePreview(
++  p: Patch, menu: ReturnType<typeof filmEdgeMenu>, fn: number, jpeg: { drawLive: number; fitLive: number },
++  ratios: readonly RatioEntry[], modern: boolean, hlgStyle?: number,
++): number {
++  const context = p.append(u32le([menu.context, fn, jpeg.drawLive, jpeg.fitLive, liveAspects(p, ratios),
++    hlgStyle === undefined ? 0 : LOOK_STASH, hlgStyle ?? 0, SCREEN_W, SCREEN_H]), 4);
++  const load = (reg: string) => `movw ${reg},#${context & 65535}; movt ${reg},#${context >>> 16}`;
++  const callback = (name: keyof typeof FILM_MENU_EXPORTS) => menu.code + FILM_MENU_EXPORTS[name];
++  const arm = (source: string) => p.append((at) => assembleWords(source, at), 16);
++  const update = (vtable: number, adj: boolean) => {
++    const slot = vtable + 0x2c;
++    const prior = p.word(slot);
++    const wrapper = arm(`push {r4,lr}; mov r4,r0; bl #${prior}; mov r0,r4; ${load('r1')};
++      mov r2,#${Number(adj)}; bl #${callback('fm_live_update')}; pop {r4,pc}`);
++    p.setWord(slot, wrapper, 'live border: update after the native controller');
++  };
++  update(LIVE_CONTROLLER, false);
++  update(ADJ_CONTROLLER, true);
++
++  // Changes invalidate on the UI loop. Promote dirty children on the affected canvas so it clears the guide just once.
++  const prepare = arm(`push {r4,lr}; mov r4,r0; bl #${PREPARE}; mov r0,r4;
++    ${load('r1')}; bl #${callback('fm_live_prepare')}; pop {r4,pc}`);
++  expectWord(p, CANVAS + 0x48, PREPARE);
++  p.setWord(CANVAS + 0x48, prepare, 'live border: repaint the guide under dirty widgets');
++
++  const drawing = (controller: 'r8' | 'r2', target: number) => arm(`push {r0-r3,ip,lr}; mov r2,${controller};
++    ${load('r3')}; bl #${callback('fm_live_draw')}; pop {r0-r3,ip,lr}; b #${target}`);
++  const original = p.word(DRAW_SITE);
++  const target = branchTarget(DRAW_SITE, original);
++  if (original >>> 24 !== 0xeb ||
++      (target !== GROUP_DRAW && (target < 0x53000000 + OFFICIAL_RTOS_LENGTH || target >= p.next(4))))
++    throw new FirmwareError('unexpected-layout', 'live border: native canvas drawing');
++  p.setWord(DRAW_SITE, branchWord(DRAW_SITE, drawing('r8', target), 14, true), 'live border: under the native widgets');
++
++  const program = new Program(p);
++  if (modern) {
++    const live = UI_SKIN_LAST_LIVE_REPORT?.symbols;
++    const wheel = UI_SKIN_LAST_RUNTIME_REPORT?.symbols;
++    if (!live || !wheel)
++      throw new FirmwareError('internal', 'live border: missing Modern view bindings');
++    update(live.live_controller_vtable, false);
++    update(wheel.wheel05_adj_controller, true);
++    for (const [entry, start] of [[live.live_root_draw, 0xe92d47f0], [wheel.wheel05_root_draw, 0xe92d53f0]]) {
++      expectWord(p, entry, start);
++      p.setWord(entry, branchWord(entry, drawing('r2', program.target(entry))), 'live border: under the Modern widgets');
++    }
++  }
++
++  const replaceCall = (site: number, native: number, wrapper: number, reason: string) => {
++    expectWord(p, site, branchWord(site, native, 14, true));
++    p.setWord(site, branchWord(site, wrapper, 14, true), reason);
++  };
++  // Refit style changes even when the stock LCD task does not change the input.
++  const video = 0x5392f3a0;
++  replaceCall(0x5392f7a8, video, arm(`push {r4,lr}; mov r4,r0; bl #${video}; mov r0,r4;
++    ${load('r1')}; bl #${callback('fm_live_video')}; pop {r4,pc}`), 'live border: fit the LCD video plane');
++
++  // Retain the device in the native Main setup's unused stack word before r6 becomes the input descriptor.
++  const pickInput = 0x5392c024, setGeometry = 0x5392c13c, geometryDone = 0x5392c17c;
++  program.expect(0x5392bfc4, 'sub sp,sp,#0x24', 'live border: native Main setup stack');
++  program.expect(pickInput, 'ldrb r3,[r6,#0xaa]', 'live border: native Main input');
++  program.expect(setGeometry, 'ldr r1,[fp,#-0x30]', 'live border: native Main geometry');
++  program.expect(geometryDone, 'mov r0,r4', 'live border: native Main setup exit');
++  p.setWord(pickInput, branchWord(pickInput, arm(`str r6,[fp,#-0x2c]; ldrb r3,[r6,#0xaa]; b #${pickInput + 4}`)),
++    'live border: retain the LCD device during input setup');
++  p.setWord(setGeometry, branchWord(setGeometry, arm(`mov r0,r5; ldr r1,[fp,#-0x2c]; ${load('r2')};
++    bl #${callback('fm_live_configure')}; cmp r0,#0; bne #${geometryDone}; ldr r1,[fp,#-0x30]; b #${setGeometry + 4}`)),
++    'live border: program fitted geometry during native input setup');
++
++  // Change the destination of the stock AF/grid projection. Its virtual input remains the native camera geometry.
++  const projection = 0x537a1af0;
++  replaceCall(0x533b04fc, projection, arm(`push {r0-r3,ip,lr}; mov r0,r2; ${load('r1')};
++    bl #${callback('fm_live_project')}; pop {r0-r3,ip,lr}; b #${projection}`), 'live border: project AF and grid to the fitted viewport');
++  const touch = (reg: 'r1' | 'r2', original: number, begin: boolean) =>
++    arm(`push {r0-r3,ip,lr}; mov r0,${reg}; ${load('r1')}; mov r2,#${Number(begin)}; bl #${callback('fm_live_touch')};
++      cmp r0,#0; pop {r0-r3,ip,lr}; ${begin ? 'moveq r0,#0; bxeq lr;' : ''} b #${original}`);
++  replaceCall(0x5327538c, 0x533ae834, touch('r1', 0x533ae834, true), 'live border: touch AF starts inside the photo');
++  const pointer = touch('r2', 0x53275d14, false);
++  for (const site of [0x53275ff0, 0x5327610c, 0x53276204])
++    replaceCall(site, 0x53275d14, pointer, 'live border: map touch AF to native coordinates');
++  return arm(`${load('r0')}; b #${callback('fm_live_active')}`);
++}
 diff --git a/core/src/fw/gr4v120/aspect/filmedge-menu.ts b/core/src/fw/gr4v120/aspect/filmedge-menu.ts
 new file mode 100644
 --- /dev/null
 +++ b/core/src/fw/gr4v120/aspect/filmedge-menu.ts
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,328 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +import { FILMEDGE_CATALOG } from '../../gr4v121/aspect/filmedge-catalog';
 +import { FILMEDGE_FORMAT_NAMES, GR_BORDER_STYLES, filmEdgeLists } from '../../gr4v121/aspect/filmedge-selection';
 +import {
-+  FILM_COVER_SIZE, FILM_FORMAT_ICON_WIDTH, FILM_ROW_ICON_SIZE, filmEdgeCoverIndex, filmEdgeCoverRgba, filmEdgeFormatRgba,
++  FILM_COVER_SIZE, FILM_FORMAT_ICON_WIDTH, FILM_ROW_ICON_SIZE, filmEdgeCoverIndex, filmEdgeCoverRgba,
++  filmEdgeFormatRgba,
 +} from '../../gr4v121/aspect/filmedge-covers';
 +import { FILM_MENU_CODE, FILM_MENU_EXPORTS } from '../../gr4v121/aspect/filmedge-menu-code';
 +import { FILM_PREVIEW_WIDTH, FILM_PREVIEW_HEIGHT, filmEdgePreviewIndex, filmEdgePreviewRgba } from '../../gr4v121/aspect/filmedge-previews';
 +import { grBorderPreview, grBorderRgba } from '../../gr4v121/aspect/gr-border-images';
-+import { GR_BORDER_FORMAT_ICON, GR_BORDER_ICONS } from '../../gr4v121/aspect/gr-border-previews';
++import { GR_BORDER_FORMAT_ICON, GR_BORDER_ICON, GR_BORDER_ICONS } from '../../gr4v121/aspect/gr-border-previews';
 +import { FirmwareError } from '../../types';
 +import { appendAdjFunction } from './adjslots';
 +import { SHUTDOWN_PICTURE_ID } from './shutdown';
@@ -2531,38 +2663,42 @@ new file mode 100644
 +import { BATTERY_ICON_ID } from './battery';
 +import { addMenuIcons } from './viewmenu';
 +import {
-+  ICON_OFF, SUBMENU_CONTROLLER_ID, SUB_SET_ICON, TEXT_OFF, TOP_SET_TITLE, TOP_SET_TWO_ICONS,
++  ICON_OFF, ICON_ON, SUBMENU_CONTROLLER_ID, TEXT_OFF,
 +  addSubmenuRecord, hookControllerFactory, installTexts, submenuTemplate, type StillLine,
 +} from './datestamp-menu';
 +
 +export const FILMEDGE_MENU_ID = 0x02000200;
 +const OFF_ID = FILMEDGE_MENU_ID + 1;
++const APPLY_ONLY_ID = FILMEDGE_MENU_ID + 2;
 +const FIRST_STOCK_MENU = FILMEDGE_MENU_ID + 16;
 +const TITLE = 1100;
 +const FORMAT_TITLE = TITLE + FILMEDGE_CATALOG.length + 1;
 +const GR_FORMAT = 2;
 +const GR_SELECTION = 0x100;
++const APPLY_ONLY_TITLE = FORMAT_TITLE + GR_FORMAT + GR_BORDER_STYLES.length + 1;
 +// Above the Modern skin's 66 contiguous slots and below the end of the native icon catalog.
 +const FORMAT_ICON = 1216;
 +const COVER_ICON = FORMAT_ICON + 2;
 +const GR_FORMAT_ICON = 1260;
 +const GR_STYLE_ICON = GR_FORMAT_ICON + 1;
++const ADJ_BORDER_ICON = GR_STYLE_ICON + GR_BORDER_STYLES.length;
++const ROOT_FILM_FORMAT_ICON = ADJ_BORDER_ICON + 1;
 +const NAMES = [
 +  'Okraj filmu', 'Filmkant', 'Film Border', 'Filmin reunus', 'Bordure de film', 'Filmrand', 'Περιθώριο φιλμ',
 +  'Filmszegély', 'Bordo pellicola', 'フィルム枠', '필름 테두리', 'Filmrand', 'Ramka filmu', 'Borda do filme',
 +  'Рамка плёнки', '边框', 'Borde de película', 'Filmkant', 'ขอบฟิล์ม', '邊框', 'Film kenarı',
 +];
-+const grName = ([english, simplified, traditional]: typeof GR_BORDER_STYLES[number]) =>
++const borderNames = ([english, simplified, traditional]: readonly [string, string, string]) =>
 +  NAMES.map((_, i) => i === 15 ? simplified : i === 19 ? traditional : english);
 +const formatIconId = (f: number) => f === GR_FORMAT ? GR_FORMAT_ICON : FORMAT_ICON + f;
 +
 +const load = (reg: string, value: number): string => `movw ${reg}, #${value & 65535}; movt ${reg}, #${value >>> 16}`;
 +const arm = (p: Patch, source: string): number => p.append((at) => assembleWords(source, at), 16);
 +
-+export function filmEdgeMenu(patch: Patch, choices: number[]) {
++export function filmEdgeMenu(patch: Patch, choices: number[], grOrder: number[]) {
 +  const { formats: filmFormats, stocks } = filmEdgeLists(choices);
 +  const formats = [...filmFormats, GR_FORMAT];
-+  const rows = [...stocks, GR_BORDER_STYLES.map((_, i) => i + 1)];
++  const rows = [...stocks, grOrder];
 +  const membership = new Uint8Array(128);
 +  const coverIds = new Array<number>(GR_SELECTION + GR_BORDER_STYLES.length + 1).fill(ICON_OFF);
 +  for (const f of filmFormats) for (const id of stocks[f]) {
@@ -2575,30 +2711,24 @@ new file mode 100644
 +  const supported = patch.append(membership, 4);
 +  // The final installer fills the state pointer's RAM address after the other features reserve their storage.
 +  const context = patch.append(u32le([0, ...banks, ...rows.map((list) => list.length), supported,
-+    0, 0, 0, TITLE, FORMAT_TITLE, FORMAT_TITLE + GR_FORMAT, TEXT_OFF]), 4);
++    0, 0, 0, TITLE, FORMAT_TITLE, FORMAT_TITLE + GR_FORMAT, covers, FORMAT_ICON, GR_FORMAT_ICON, ICON_ON, 0,
++    ROOT_FILM_FORMAT_ICON]), 4);
 +  const code = patch.append(Uint8Array.from(atob(FILM_MENU_CODE), (s) => s.charCodeAt(0)), 16);
 +  const callback = (name: keyof typeof FILM_MENU_EXPORTS) =>
 +    arm(patch, `${load('r0', context)}; b #${code + FILM_MENU_EXPORTS[name]}`);
 +  const read = callback('fm_read'), counters = callback('fm_counters');
-+  const format = callback('fm_format'), title = callback('fm_title');
-+  const disable = callback('fm_disable'), save = callback('fm_save');
-+  const formatIcon = arm(patch, `push {r4, lr}; bl #${format}; movw r1, #${FORMAT_ICON}
-+    cmp r0, #${GR_FORMAT}; addlo r0, r1, r0; movwge r0, #${GR_FORMAT_ICON}; pop {r4, pc}`);
-+  const stockIcon = arm(patch, `push {r4, lr}; bl #${read}; ${load('r1', covers)}
-+    add r1, r1, r0, lsl #1; ldrh r0, [r1]; pop {r4, pc}`);
-+  const draw = arm(patch, `push {r4, r5, r6, lr}; mov r4, r1; bl #${formatIcon}; mov r5, r0
-+    bl #${stockIcon}; mov r2, r0; mov r1, r5; mov r0, r4; bl #${TOP_SET_TWO_ICONS}
-+    mov r0, r4; movw r1, #${TITLE}; pop {r4, r5, r6, lr}; b #${TOP_SET_TITLE}`);
++  const setRootMode = callback('fm_set_root_mode'), save = callback('fm_save');
++  const draw = arm(patch, `mov r0, r1; ${load('r1', context)}; b #${code + FILM_MENU_EXPORTS.fm_top_draw}`);
 +  const line: StillLine = { id: FILMEDGE_MENU_ID, after: null, draw, hdfOnly: true };
-+  return { choices, formats, rows, context, code, read, counters, disable, save, title, line };
++  return { choices, grOrder, formats, rows, context, code, read, counters, setRootMode, save, line };
 +}
 +
 +type FilmMenu = ReturnType<typeof filmEdgeMenu>;
 +
 +type PreviewImage = { width: number; height: number; rgba: Uint8Array };
 +
-+function menuPreviewIcon(id: number, logo: PreviewImage, preview: PreviewImage) {
-+  const previewX = logo.width + 16;
++function pairedIcon(id: number, logo: PreviewImage, preview: PreviewImage, gap: number) {
++  const previewX = logo.width + gap;
 +  const w = previewX + preview.width, h = Math.max(logo.height, preview.height);
 +  const px = new Uint8Array(w * h * 4);
 +  for (const [x, image] of [[0, logo], [previewX, preview]] as const) {
@@ -2612,7 +2742,7 @@ new file mode 100644
 +}
 +
 +function addBorderPreviews(p: Patch, iconbin: Uint8Array, m: FilmMenu): Uint8Array {
-+  const images = new Map<string, ReturnType<typeof menuPreviewIcon>>();
++  const images = new Map<string, ReturnType<typeof pairedIcon>>();
 +  const covers = new Set<number>();
 +  // Ratio, flash and shutdown icons may already occupy slots below the battery icons.
 +  let next = 800;
@@ -2623,13 +2753,17 @@ new file mode 100644
 +  };
 +  const grLogos = GR_BORDER_ICONS.map((item) =>
 +    ({ width: FILM_ROW_ICON_SIZE, height: FILM_ROW_ICON_SIZE, rgba: grBorderRgba(item) }));
-+  const grPreviews: ReturnType<typeof menuPreviewIcon>[] = [];
++  const formatImages = new Map(m.formats.map(format => [format, {
++    width: FILM_FORMAT_ICON_WIDTH, height: FILM_ROW_ICON_SIZE,
++    rgba: format === GR_FORMAT ? grBorderRgba(GR_BORDER_FORMAT_ICON) : filmEdgeFormatRgba(format === 1),
++  }]));
++  const grPreviews: ReturnType<typeof pairedIcon>[] = [];
 +  m.rows.forEach((choices, format) => {
 +    if (!choices.length) return;
 +    const ids = choices.map(choice => {
 +      if (format === GR_FORMAT) {
 +        const id = allocate();
-+        grPreviews.push(menuPreviewIcon(id, grLogos[choice - 1], grBorderPreview(choice - 1)));
++        grPreviews.push(pairedIcon(id, grLogos[choice - 1], grBorderPreview(choice - 1), 16));
 +        return id;
 +      }
 +      const cover = filmEdgeCoverIndex(choice, format === 1), swatch = filmEdgePreviewIndex(choice, format === 1);
@@ -2637,26 +2771,29 @@ new file mode 100644
 +      const key = `${cover}/${swatch}`;
 +      let image = images.get(key);
 +      if (!image) {
-+        image = menuPreviewIcon(allocate(), { width: FILM_COVER_SIZE, height: FILM_COVER_SIZE, rgba: filmEdgeCoverRgba(cover) },
-+          { width: FILM_PREVIEW_WIDTH, height: FILM_PREVIEW_HEIGHT, rgba: filmEdgePreviewRgba(swatch) });
++        image = pairedIcon(allocate(), { width: FILM_COVER_SIZE, height: FILM_COVER_SIZE, rgba: filmEdgeCoverRgba(cover) },
++          { width: FILM_PREVIEW_WIDTH, height: FILM_PREVIEW_HEIGHT, rgba: filmEdgePreviewRgba(swatch) }, 16);
 +        images.set(key, image);
 +      }
 +      return image.id;
 +    });
 +    p.setWord(m.context + 32 + 4 * format, p.append(u16le(ids), 4), 'border preview icons in row order');
 +  });
-+  const rowIcons = m.formats.map(format => ({
-+    id: formatIconId(format), w: FILM_FORMAT_ICON_WIDTH, h: FILM_ROW_ICON_SIZE,
-+    px: format === GR_FORMAT ? grBorderRgba(GR_BORDER_FORMAT_ICON) : filmEdgeFormatRgba(format === 1),
-+  }));
++  const rowIcons = [...formatImages].map(([format, image]) =>
++    ({ id: formatIconId(format), w: image.width, h: image.height, px: image.rgba }));
++  for (const format of m.formats) {
++    if (format !== GR_FORMAT) rowIcons.push({ id: ROOT_FILM_FORMAT_ICON + format,
++      w: FILM_FORMAT_ICON_WIDTH, h: FILM_ROW_ICON_SIZE, px: filmEdgeFormatRgba(format === 1, false) });
++  }
 +  for (const cover of covers) {
 +    const id = COVER_ICON + cover;
 +    if (id >= GR_FORMAT_ICON) throw new FirmwareError('no-space', 'No icon slot for the film stock cover');
 +    rowIcons.push({ id, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: filmEdgeCoverRgba(cover, true) });
 +  }
 +  const grIcons = grLogos.map(({ width: w, height: h, rgba: px }, i) => ({ id: GR_STYLE_ICON + i, w, h, px }));
-+  if (ICON_CATALOG + (GR_STYLE_ICON + grIcons.length) * 4 > TEXT_CATALOG)
-+    throw new FirmwareError('no-space', 'No icon slot for the GR border');
++  if (ICON_CATALOG + (ROOT_FILM_FORMAT_ICON + GR_FORMAT) * 4 > TEXT_CATALOG)
++    throw new FirmwareError('no-space', 'No icon slots for the border menu');
++  rowIcons.push({ id: ADJ_BORDER_ICON, w: FILM_ROW_ICON_SIZE, h: FILM_ROW_ICON_SIZE, px: grBorderRgba(GR_BORDER_ICON) });
 +  return addMenuIcons(p, iconbin, [...images.values(), ...grPreviews, ...rowIcons, ...grIcons]);
 +}
 +
@@ -2727,17 +2864,31 @@ new file mode 100644
 +    { id: TITLE, names: NAMES },
 +    ...m.formats.map((f) => ({ id: FORMAT_TITLE + f, names: FILMEDGE_FORMAT_NAMES[f] })),
 +    ...m.choices.map((id) => ({ id: TITLE + id, names: FILMEDGE_CATALOG[id - 1].name })),
-+    ...GR_BORDER_STYLES.map((preset, i) => ({ id: FORMAT_TITLE + GR_FORMAT + i + 1, names: grName(preset) })),
++    ...GR_BORDER_STYLES.map((preset, i) => ({ id: FORMAT_TITLE + GR_FORMAT + i + 1, names: borderNames(preset) })),
++    { id: APPLY_ONLY_TITLE, names: borderNames(['Apply, Hide in Live View', '应用但不展示边框', '套用但不顯示邊框']) },
 +  ];
++  const adjTitles = new Array<number>(GR_SELECTION + GR_BORDER_STYLES.length + 1).fill(TEXT_OFF);
++  let title = APPLY_ONLY_TITLE + 1;
++  for (const f of m.formats) for (const choice of m.rows[f]) {
++    if (f === GR_FORMAT) {
++      adjTitles[GR_SELECTION + choice] = FORMAT_TITLE + GR_FORMAT + choice;
++    } else {
++      adjTitles[2 * choice + f] = title;
++      labels.push({ id: title++, names: `${FILMEDGE_FORMAT_NAMES[f]}  ${FILMEDGE_CATALOG[choice - 1].name}` });
++    }
++  }
++  p.setWord(m.context + 72, p.append(u16le(adjTitles), 4), 'ADJ border titles by selection');
 +  widenTextRows(p, Math.max(...labels.map((x) => x.id)));
 +  installTexts(p, labels);
 +  const icons = addBorderPreviews(p, iconbin, m);
 +  installBorderPreview(p, m);
 +
++  const applyOnlyDraw = arm(p, `mov r0, r1; ${load('r1', m.context)}; b #${m.code + FILM_MENU_EXPORTS.fm_apply_only_draw}`);
 +  const rootRows = [
 +    [TEXT_OFF, OFF_ID, 0],
++    [APPLY_ONLY_TITLE, APPLY_ONLY_ID, applyOnlyDraw],
 +    ...m.formats.map((f) => [FORMAT_TITLE + f, FIRST_STOCK_MENU + f,
-+      arm(p, `mov r0, r1; movw r1, #${formatIconId(f)}; b #${SUB_SET_ICON}`)]),
++      arm(p, `mov r0, r1; ${load('r1', m.context)}; mov r2, #${f}; b #${m.code + FILM_MENU_EXPORTS.fm_sub_draw}`)]),
 +  ];
 +  const sub = submenuTemplate(p), root = new DataView(sub.buffer);
 +  root.setUint16(2, TITLE, true);
@@ -2751,13 +2902,14 @@ new file mode 100644
 +  });
 +  addSubmenuRecord(p, FILMEDGE_MENU_ID, sub, 'film border options');
 +
-+  // Native OK and touch converge here with (controller, destination, current menu). Off is an action.
++  // Native OK and touch converge here with (controller, destination, current menu).
 +  const open = 0x531e417c, navigate = 0x5318408c, redrawRoot = 0x531e4478;
 +  expectWord(p, open, branchWord(open, navigate));
-+  const off = arm(p, `${load('ip', OFF_ID)}; cmp r1, ip; bne #${navigate}
-+    sub ip, ip, #1; cmp r2, ip; bne #${navigate}; push {r4, lr}; mov r4, r0
-+    bl #${m.disable}; mov r0, r4; pop {r4, lr}; b #${redrawRoot}`);
-+  p.setWord(open, branchWord(open, off), 'film border: confirm Off directly');
++  const action = arm(p, `${load('ip', FILMEDGE_MENU_ID)}; cmp r2, ip; bne #${navigate}
++    sub ip, r1, ip; sub ip, ip, #1; cmp ip, #1; bhi #${navigate}
++    push {r4, lr}; mov r4, r0; mov r1, ip; bl #${m.setRootMode}
++    mov r0, r4; pop {r4, lr}; b #${redrawRoot}`);
++  p.setWord(open, branchWord(open, action), 'film border: confirm Off or Apply Only directly');
 +
 +  installFilmCounterStore(p, m);
 +  return icons;
@@ -2783,25 +2935,26 @@ new file mode 100644
 +  p.setWord(saveSite, branchWord(saveSite, save), 'film settings with original camera settings save');
 +}
 +
-+/** The ADJ slot shows the active stock. OK opens the same border menu as Shooting Assist. */
++/** The native ADJ strip shows the border choices with icons and applies the focused value on OK. */
 +export function installFilmEdgeAdj(p: Patch, m: FilmMenu, fn: number): number {
-+  const itemAt = 0x5359468c, setText = 0x535a1a60;
-+  const draw = arm(p, `push {r4, lr}; ldr r0, [r0, #0x1f8]; bl #${itemAt}; mov r4, r0
-+    bl #${m.title}; mov r1, r0; mov r0, r4; pop {r4, lr}; b #${setText}`);
-+  const one = arm(p, 'mov r0, #1; bx lr');
++  const handler = (name: keyof typeof FILM_MENU_EXPORTS, contextReg = 'r0') =>
++    arm(p, `${load(contextReg, m.context)}; b #${m.code + FILM_MENU_EXPORTS[name]}`);
 +  const table = appendAdjFunction(p, fn, {
-+    name: TITLE, icon: m.choices.length ? COVER_ICON + filmEdgeCoverIndex(m.choices[0], false) : GR_FORMAT_ICON,
-+    count: one, current: one, draw, set: arm(p, 'bx lr'),
++    name: TITLE, icon: ADJ_BORDER_ICON, text: handler('fm_adj_text', 'r2'),
++    count: handler('fm_adj_count'), current: handler('fm_adj_current'), draw: handler('fm_adj_draw', 'r2'),
++    // The native setter also runs as the highlight moves. Only confirmation commits the border.
++    set: arm(p, 'bx lr'),
 +  });
 +
-+  const confirm = 0x531bd654, slotFunction = 0x531bf0c0, navigate = 0x5318408c;
-+  const open = arm(p, `push {r4, lr}; mov r4, r0; ldrb r1, [r4, #0x1fc]; bl #${slotFunction}
-+    cmp r0, #${fn}; mov r0, r4; pop {r4, lr}; bne #${confirm}
-+    ldr r2, [r0, #0x124]; ${load('r1', FILMEDGE_MENU_ID)}; b #${navigate}`);
++  const confirm = 0x531bd654, slotFunction = 0x531bf0c0;
++  const accept = arm(p, `push {r4, lr}; mov r4, r0; ldrb r1, [r4, #0x1fc]; bl #${slotFunction}
++    cmp r0, #${fn}; bne native
++    mov r0, r4; ${load('r1', m.context)}; bl #${m.code + FILM_MENU_EXPORTS.fm_adj_confirm}
++    native: mov r0, r4; pop {r4, lr}; b #${confirm}`);
 +  // The OK key and the on-screen OK button have separate calls to the same native action.
 +  for (const [site, link] of [[0x531c1414, true], [0x531bd680, false]] as const) {
 +    expectWord(p, site, branchWord(site, confirm, 14, link));
-+    p.setWord(site, branchWord(site, open, 14, link), 'ADJ: open the border menu on confirmation');
++    p.setWord(site, branchWord(site, accept, 14, link), 'ADJ: confirm the focused border');
 +  }
 +  return table;
 +}
@@ -2814,7 +2967,7 @@ new file mode 100644
 +  expectWord(p, heapStart, movWord(3, base & 0xffff));
 +  expectWord(p, heapStart + 4, movWord(3, base >>> 16, true));
 +  expectWord(p, menu.context, 0);
-+  const after = base + 0x80;
++  const after = base + 0x100;
 +  p.setWord(menu.context, base, 'film settings: the initially empty runtime slot');
 +  p.setWord(heapStart, movWord(3, after & 65535), 'film settings: reserve an aligned slot before the heap');
 +  p.setWord(zeroEnd, after, 'film settings: clear the slot at startup');
@@ -5796,7 +5949,16 @@ diff --git a/core/src/fw/gr4v120/aspect/hdrgain.ts b/core/src/fw/gr4v120/aspect/
  
  /** The look of the gain map. */
  export const HDR_GAIN = {
-@@ -151,6 +154,26 @@
+@@ -86,6 +89,8 @@
+ const OP_POST = 1;
+ const OP_COUNT = 2;
+ const OP_INFO = 3;
++const OP_LIVE_BORDER = 43;
++const OP_LIVE_FIT = 44;
+ 
+ function fail(code: string, message: string): never {
+   throw new FirmwareError(code, message);
+@@ -151,6 +156,26 @@
      out[y] = Math.round(t * t * (3 - 2 * t) * 255);
    }
    return out;
@@ -5823,7 +5985,7 @@ diff --git a/core/src/fw/gr4v120/aspect/hdrgain.ts b/core/src/fw/gr4v120/aspect/
  }
  
  /** Decimal text of a number for XMP (at most 6 decimals, no trailing zeros). */
-@@ -234,23 +257,41 @@
+@@ -234,23 +259,41 @@
    };
  }
  
@@ -5866,15 +6028,15 @@ diff --git a/core/src/fw/gr4v120/aspect/hdrgain.ts b/core/src/fw/gr4v120/aspect/
 - * diagnostics segment. `hlgStyle`: when HLG Photo is built alongside the gain map, skip generating
 - * or attaching a gain map for HLG frames (both during encode and in ExifJpegWriter). Returns the
 - * module's address.
-+ * Install the JPEG writer and return the pre-encode entry when film borders are selected.
++ * Install the JPEG writer and return the film capture and live drawing entries when needed.
   */
 -export function installHdrGainMap(patch: Patch, diag = false, hlgStyle?: number): number {
-+export function installHdrGainMap(patch: Patch, diag = false, hlgStyle?: number, menu?: FilmSettings, hdrGainMap = true, stocks?: readonly string[]): number | undefined {
++export function installHdrGainMap(patch: Patch, diag = false, hlgStyle?: number, menu?: FilmSettings, hdrGainMap = true, stocks?: readonly string[]) {
 +  const filmEdge135 = !!menu;
    expectWord(patch, SLOT_INFO, GET_BLOCK_INFO);
    expectWord(patch, SLOT_COUNT, GET_BLOCK_COUNT);
    expectWord(patch, GET_BLOCK_COUNT, 0xe3a00002); // mov r0, #2
-@@ -271,7 +312,8 @@
+@@ -271,7 +314,8 @@
  
    const t = hdrTables();
    const at = (b: Uint8Array): number => patch.append(b, 4);
@@ -5884,7 +6046,7 @@ diff --git a/core/src/fw/gr4v120/aspect/hdrgain.ts b/core/src/fw/gr4v120/aspect/
    const zig = at(Uint8Array.from(ZIGZAG));
    const recip = at(u32le(t.recip));
    const half = at(u16le(t.half));
-@@ -281,16 +323,18 @@
+@@ -281,16 +325,18 @@
    const pre = at(t.xmpPre);
    const post = at(t.xmpPost);
    const iso = at(t.iso);
@@ -5908,7 +6070,7 @@ diff --git a/core/src/fw/gr4v120/aspect/hdrgain.ts b/core/src/fw/gr4v120/aspect/
    // Test builds count in HDR_COUNTERS: Execute entries and returns, block counts and infos.
    const cnt = (reg: string, offset: number, add: number): string => diag
      ? `movw r4, #${lo(HDR_COUNTERS)}; movt r4, #${hi(HDR_COUNTERS)}
-@@ -324,7 +368,8 @@
+@@ -324,7 +370,8 @@
         ${hitAsm}
         hlg_miss:`
      : '';
@@ -5918,7 +6080,7 @@ diff --git a/core/src/fw/gr4v120/aspect/hdrgain.ts b/core/src/fw/gr4v120/aspect/
      `push {r0, r1, r4, lr}
       ${cnt('ip', 0, 1)}
       bl #${tramp}
-@@ -337,8 +382,9 @@
+@@ -337,8 +384,9 @@
       ldr r2, [r2, #8]
       movw r0, #${lo(ctx)}; movt r0, #${hi(ctx)}
       mov r1, #${OP_POST}
@@ -5929,7 +6091,7 @@ diff --git a/core/src/fw/gr4v120/aspect/hdrgain.ts b/core/src/fw/gr4v120/aspect/
    const countStub = patch.append((a) => assembleWords(
      `push {r4, lr}
       ${cnt('r1', 4, 1)}
-@@ -363,10 +409,19 @@
+@@ -363,10 +411,22 @@
       b #${GET_BLOCK_INFO}
       ours: add sp, sp, #8
       pop {r4, pc}`, a), 16);
@@ -5947,8 +6109,11 @@ diff --git a/core/src/fw/gr4v120/aspect/hdrgain.ts b/core/src/fw/gr4v120/aspect/
 +  patch.setWord(SLOT_INFO, infoStub, filmEdge135 ? '135 film border: JPEG writer blocks' : 'HDR gain map: JPEG writer blocks');
 +  if (filmEdge135) {
 +    installFilmCaptureOwner(patch, ctx, mod);
-+    return patch.append(a => assembleWords(
++    const capture = patch.append(a => assembleWords(
 +      `mov r3,r1; mov r2,r0; movw r0,#${lo(ctx)}; movt r0,#${hi(ctx)}; mov r1,#4; b #${mod}`, a), 16);
++    const liveEntry = (op: number) => patch.append(a => assembleWords(
++      `mov r2,r0; movw r0,#${lo(ctx)}; movt r0,#${hi(ctx)}; mov r1,#${op}; b #${mod}`, a), 16);
++    return { capture, drawLive: liveEntry(OP_LIVE_BORDER), fitLive: liveEntry(OP_LIVE_FIT) };
 +  }
  }
  
@@ -8258,7 +8423,7 @@ new file mode 100644
 diff --git a/core/src/fw/gr4v120/aspect/package.ts b/core/src/fw/gr4v120/aspect/package.ts
 --- a/core/src/fw/gr4v120/aspect/package.ts
 +++ b/core/src/fw/gr4v120/aspect/package.ts
-@@ -22,11 +22,17 @@
+@@ -22,13 +22,18 @@
   * (0.8.6) one more byte of additions, where earlier builds have their zero padding: bit 0, the HDR
   * gain map (`hdrgain.ts`); bit 1, ADJ lever slots (`adjslots.ts`), their number (6..8) follows in
   * one more byte. Bit 2: a following bright-Auto curve byte (1 bright, 2 balanced). Bit 5: the learned
@@ -8267,6 +8432,8 @@ diff --git a/core/src/fw/gr4v120/aspect/package.ts b/core/src/fw/gr4v120/aspect/
 - * whole frame and the part outside darkened (`shade.ts`); bit 1, its lighter colour ('light');
 - * bit 2, the battery percentage (`battery.ts`); bit 3, custom grid lines (`grid.ts`), followed by
 - * two bytes, the 3x3 and the 4x4 style's lines (line i in bit i); bit 4 is 1.20's.
+- * A build without them reads as before; earlier programs do not take a record with
+- * this byte set.
 + * Auto for Shadow Correction (`shadowml.ts`); bit 6: GR Mod's film grain (`grain.ts`; bits 3 and 4
 + * are exposure preview's). Bit 7: a third byte of additions follows, after those bytes: bit 0, live
 + * view of the added ratios with the whole frame and the part outside darkened (`shade.ts`); bit 1,
@@ -8277,11 +8444,12 @@ diff --git a/core/src/fw/gr4v120/aspect/package.ts b/core/src/fw/gr4v120/aspect/
 + * grid's two bytes, when not zero): bit 6, subject recognition for photo AF (`subjectaf.ts`). Fifth byte (bit 7 of the
 + * fourth): bit 3, Handheld Night (`handnight.ts`); bit 4, the focus distance while autofocusing (`afdist.ts`); bit 5,
 + * interface theme Modern (`uiskin/`); bit 6, HLG Photo; bit 7, 135 film borders (GR IV HDF 1.21).
-+ * With film borders, the following byte counts the one-byte stock numbers in camera-menu order.
-  * A build without them reads as before; earlier programs do not take a record with
-  * this byte set.
++ * With film borders, the low seven bits of the following byte count the stock numbers in menu order.
++ * Its high bit marks eight GR style IDs after the stock numbers.
   *
-@@ -37,14 +43,17 @@
+  * Power-off pictures (`shutdown.ts`) also add files to the RES section, the last one: their records
+  * (two container frames each) are inserted after RES_ANCHOR, and the section's file count grows.
+@@ -37,14 +42,17 @@
  import type { Insertion, Section } from '../../container';
  import { FirmwareError } from '../../types';
  import type { Range } from '../../types';
@@ -8297,11 +8465,11 @@ diff --git a/core/src/fw/gr4v120/aspect/package.ts b/core/src/fw/gr4v120/aspect/
 -import { adr } from '../target';
 +import { adr, release } from '../target';
 +import { FILMEDGE_CATALOG } from '../../gr4v121/aspect/filmedge-catalog';
-+import { filmEdgeChoices } from '../../gr4v121/aspect/filmedge-selection';
++import { GR_BORDER_IDS, filmEdgeChoices, grBorderChoices, isGrBorderOrder } from '../../gr4v121/aspect/filmedge-selection';
  
  const MAGIC_STEM = 'GRMODAR';
  const MAGIC_LENGTH = MAGIC_STEM.length + 1;
-@@ -83,6 +92,9 @@
+@@ -83,6 +91,9 @@
  const FEATURE2_ADJ_SLOTS = 2;
  /** A following byte selects 1 = bright or 2 = balanced. */
  const FEATURE2_BRIGHT_AUTO = 4;
@@ -8311,7 +8479,7 @@ diff --git a/core/src/fw/gr4v120/aspect/package.ts b/core/src/fw/gr4v120/aspect/
  /** Second feature byte: bit 5, the learned Auto for Shadow Correction (`shadowml.ts`). */
  const FEATURE2_SHADOW_LEARN = 32;
  /** Second feature byte: bit 7, a third feature byte follows (after the bytes of bits 1 and 2). */
-@@ -95,10 +107,49 @@
+@@ -95,10 +106,50 @@
  const FEATURE3_BATTERY = 4;
  /** Third feature byte: bit 3, custom grid lines (`grid.ts`); two bytes follow, the 3x3 and the 4x4 style's lines. */
  const FEATURE3_CUSTOM_GRID = 8;
@@ -8359,6 +8527,7 @@ diff --git a/core/src/fw/gr4v120/aspect/package.ts b/core/src/fw/gr4v120/aspect/
  /** Fifth feature byte: bit 6, BT.2100 HLG Photo slot (`hlg.ts`). */
  const FEATURE5_HLG_PHOTO = 64;
 +const FEATURE5_FILM_EDGE_135 = 128;
++const FILM_EDGE_GR_ORDER = 0x80;
  
  /**
   * `u8 count, then per ratio: u8 length + ratio text, u8 length + name`, (revision 3: `u8 features`),
@@ -8372,7 +8541,7 @@ diff --git a/core/src/fw/gr4v120/aspect/package.ts b/core/src/fw/gr4v120/aspect/
    const pictures = features.shutdown?.pictures.length ?? 0;
    const layout = features.lookLayout;
    if (revision >= 3) bytes.push((features.adjSoftFocus ? FEATURE_ADJ_SOFT_FOCUS : 0) | (features.dateStamp ? FEATURE_DATE_STAMP : 0) | (features.monoUnlock ? FEATURE_MONO_UNLOCK : 0) | (slots > 0 ? FEATURE_EXTRA_SLOTS : 0) | (pictures > 0 ? FEATURE_SHUTDOWN : 0) | (features.guard ? FEATURE_GUARD : 0) | (layout ? FEATURE_LOOK_LAYOUT : 0) | (features.directFlash ? FEATURE_DIRECT_FLASH : 0));
-@@ -131,20 +183,31 @@
+@@ -131,20 +183,34 @@
    if (tone !== 'dark' && tone !== 'light') fail('internal', 'unknown shade tone');
    if (tone !== 'dark' && !features.ratioShade) fail('internal', 'a shade tone needs the live-view shade');
    if (features.ratioShade && specs.length === 0) fail('internal', 'the live-view shade needs an added ratio');
@@ -8405,12 +8574,15 @@ diff --git a/core/src/fw/gr4v120/aspect/package.ts b/core/src/fw/gr4v120/aspect/
      if (f5) bytes.push(f5);
 +    if (features.filmEdge135) {
 +      const choices = filmEdgeChoices(features.filmEdge135Stocks);
-+      bytes.push(choices.length, ...choices);
++      const order = grBorderChoices(features.filmEdgeGrOrder);
++      const custom = order.some((id, i) => id !== GR_BORDER_IDS[i]);
++      bytes.push(choices.length | (custom ? FILM_EDGE_GR_ORDER : 0), ...choices);
++      if (custom) bytes.push(...order);
 +    }
    }
    while (bytes.length % 4) bytes.push(0);
    return Uint8Array.from(bytes);
-@@ -235,8 +298,11 @@
+@@ -235,8 +301,11 @@
      if (f & FEATURE_DIRECT_FLASH) features.directFlash = true;
      if (p < rec.length) {
        const f2 = rec[p++];
@@ -8423,7 +8595,7 @@ diff --git a/core/src/fw/gr4v120/aspect/package.ts b/core/src/fw/gr4v120/aspect/
        if (f2 & FEATURE2_ADJ_SLOTS) {
          if (p >= rec.length) return null;
          const n = rec[p++];
-@@ -253,7 +319,11 @@
+@@ -253,7 +322,11 @@
        if (f2 & FEATURE2_MORE) {
          if (p >= rec.length) return null;
          const f3 = rec[p++];
@@ -8436,7 +8608,7 @@ diff --git a/core/src/fw/gr4v120/aspect/package.ts b/core/src/fw/gr4v120/aspect/
          if (f3 & FEATURE3_RATIO_SHADE) {
            if (count === 0) return null;
            features.ratioShade = true;
-@@ -269,16 +339,54 @@
+@@ -269,16 +342,60 @@
          const f4 = p < rec.length ? rec[p] : 0;
          if (f4 !== 0) {
            p++;
@@ -8467,13 +8639,19 @@ diff --git a/core/src/fw/gr4v120/aspect/package.ts b/core/src/fw/gr4v120/aspect/
 +            if (f5 === 0) return null;
 +            if (f5 & FEATURE5_FILM_EDGE_135) {
 +              if (release !== '1.21' || p >= rec.length) return null;
-+              const count = rec[p++];
-+              if (count > FILMEDGE_CATALOG.length || p + count > rec.length) return null;
++              const selection = rec[p++];
++              const count = selection & 0x7f;
++              const grCount = selection & FILM_EDGE_GR_ORDER ? GR_BORDER_IDS.length : 0;
++              if (count > FILMEDGE_CATALOG.length || p + count + grCount > rec.length) return null;
 +              const choices = rec.subarray(p, p + count);
 +              if (choices.some((c) => !c || c > FILMEDGE_CATALOG.length) || new Set(choices).size !== count) return null;
 +              p += count;
 +              features.filmEdge135 = true;
 +              features.filmEdge135Stocks = Array.from(choices, (choice) => FILMEDGE_CATALOG[choice - 1].id);
++              const order = grCount ? Array.from(rec.subarray(p, p + grCount)) : [...GR_BORDER_IDS];
++              if (!isGrBorderOrder(order)) return null;
++              p += grCount;
++              features.filmEdgeGrOrder = order;
 +            }
 +            if (f5 & FEATURE5_HLG_PHOTO) features.hlgPhoto = true;
 +            const totalSlots = extraSlots + (features.hlgPhoto ? 1 : 0);
@@ -8497,7 +8675,7 @@ diff --git a/core/src/fw/gr4v120/aspect/package.ts b/core/src/fw/gr4v120/aspect/
    }
    for (; p < rec.length; p++) if (rec[p] !== 0) return null;
    return { specs: out, features, extraSlots, shutdownPictures };
-@@ -357,6 +465,8 @@
+@@ -357,6 +474,8 @@
    const record = encodeRecord(specs, aspect.revision, aspect.features ?? {});
    const appended = aspect.rtos.length - OFFICIAL_RTOS_LENGTH;
    const rtosGrowth = roundUp(appended + record.length + TRAILER_FIXED, FRAME_SIZE);
@@ -8586,7 +8764,29 @@ diff --git a/core/src/fw/gr4v120/aspect/shade.ts b/core/src/fw/gr4v120/aspect/sh
  
  /** How dark the part outside the photo is: UI palette colours 16 (black at 50 %) and 19 (grey at 25 %). */
  export type ShadeTone = 'dark' | 'light';
-@@ -234,4 +297,104 @@
+@@ -125,7 +188,7 @@
+  * `get` maps an identity to its geometry row ({fx num, fx den, fy num, fy den, ...}) or 0; `scale` is r0 * r1 / r2
+  * (both code of the ratios' Program). The checks read the image as it is now, after the other hooks.
+  */
+-export function installRatioShade(geometry: Program, get: number, scale: number, tone: ShadeTone | ShadeSetting = 'dark'): void {
++export function installRatioShade(geometry: Program, get: number, scale: number, tone: ShadeTone | ShadeSetting = 'dark', borderOnLcd = 0): void {
+   const p = new Program(geometry.patch);
+   const word = (at: number): number => p.sourceWord(at);
+   const setting = typeof tone === 'object' ? tone : null;
+@@ -169,8 +232,12 @@
+   // Stack: [sp..+31] the fill's arguments, [sp+32..+47] the saved frame, [sp+48] the geometry row,
+   // [sp+52] the colour chosen in the camera.
+   const colours = setting ? p.blob(Uint8Array.from(setting.colours)) : 0;
++  const checkBorder = borderOnLcd
++    ? `movw ip,#${borderOnLcd & 65535};movt ip,#${borderOnLcd >>> 16};ldr ip,[ip];cmp ip,#0;mov r0,#0;beq border_ready;mov lr,pc;bx ip;border_ready:cmp r0,#0;`
++    : '';
+   let d = 'push {r3-r11,lr};sub sp,sp,#56;mov r4,r0;mov r5,r1;';
+   d += `ldrb r0,[r4,#${MARK}];tst r0,#1;beq native;bl #${selected};movs r7,r0;beq native;str r7,[sp,#48];`;
++  if (checkBorder) d += checkBorder + 'bne lines;';
+   if (setting) {
+     d += `movw r0,#${setting.byte & 0xffff};movt r0,#${setting.byte >>> 16};ldrb r0,[r0];${setting.shift ? `mov r0,r0,lsr #${setting.shift};` : ''}and r0,r0,#${setting.mask};`;
+     d += `movw r1,#${colours & 0xffff};movt r1,#${colours >>> 16};ldrb r0,[r1,r0];str r0,[sp,#52];cmp r0,#0;beq lines;`;
+@@ -234,4 +301,105 @@
    q += `call:add sp,sp,#16;pop {r0-r8,lr};b #${LINE_SET_POINTS};`;
    const points = p.emit(q);
    for (const call of DIAGONAL_CALLS) p.patch.setWord(call, assembleWords(`bl #${points}`, call)[0], 'grid view layout: diagonals in the window');
@@ -8668,6 +8868,7 @@ diff --git a/core/src/fw/gr4v120/aspect/shade.ts b/core/src/fw/gr4v120/aspect/sh
 +  r += `ldr r0,[r6];movw r1,#${GRID_VTABLE & 0xffff};movt r1,#${GRID_VTABLE >>> 16};cmp r0,r1;bne out;`;
 +  r += `ldrb r0,[r6,#${VISIBLE}];cmp r0,#0;beq out;ldrb r0,[r6,#${MARK}];tst r0,#1;beq out;`;
 +  r += `ldr r5,[r4,#${ROOT_SURFACE}];cmp r5,#0;beq out;bl #${selected};movs r7,r0;beq out;`;
++  if (checkBorder) r += checkBorder + 'bne out;';
 +  if (setting) {
 +    r += `movw r0,#${setting.byte & 0xffff};movt r0,#${setting.byte >>> 16};ldrb r0,[r0];${setting.shift ? `mov r0,r0,lsr #${setting.shift};` : ''}and r0,r0,#${setting.mask};`;
 +    r += `movw r1,#${colours & 0xffff};movt r1,#${colours >>> 16};ldrb r0,[r1,r0];cmp r0,#0;beq out;`;
@@ -11400,7 +11601,7 @@ new file mode 100644
 +/** The images the last install registered (name -> resource number and size). */
 +export let UI_SKIN_LAST_ASSETS:Record<string,SkinAsset>={};
 +/** handheldNight: the build has Handheld Night too (installed after the theme, uiskin/handnight.ts): its processing screen's images. */
-+export function installUiSkin(patch:Patch,iconbin:Uint8Array,options:{handheldNight?:boolean}={}):Uint8Array{
++export function installUiSkin(patch:Patch,iconbin:Uint8Array,options:{handheldNight?:boolean;adjBorderFunction?:number}={}):Uint8Array{
 + const c=createSkinCatalog(patch,iconbin);
 + const put=(a:ThemeImage,id:number,replace=false,mirror=true)=>c.register(a.n,id,a.w,a.h,themePixels(a),'image '+a.p,a.i,replace,mirror);
 + // The theme's own assets take one block of numbers from 1100 (below 1280, mirrored into the stock catalog). An addition
@@ -11441,7 +11642,7 @@ new file mode 100644
 + if(options.handheldNight)for(const a of THEME_HANDNIGHT){if(c.assets[a.n])throw new Error('theme: duplicate asset '+a.n);put(a,c.allocate());}
 + const done=c.finish();UI_SKIN_LAST_CATALOG_REPORT=done.report;UI_SKIN_LAST_ASSETS=done.assets;
 + if(done.iconbin.length>128*1024*1024)throw new Error('theme: ICONBIN exceeds the native memory budget');
-+ installUiSkinRuntime(patch,done.assets,done.options);installUiSkinPlayback(patch,done.options);
++ installUiSkinRuntime(patch,done.assets,{...done.options,adjBorderFunction:options.adjBorderFunction});installUiSkinPlayback(patch,done.options);
 + installUiSkinLiveView(patch,done.assets,done.options);
 + return done.iconbin;
 +}
@@ -12733,7 +12934,7 @@ diff --git a/core/src/fw/gr4v120/aspect/uiskin/wheel.ts b/core/src/fw/gr4v120/as
 new file mode 100644
 --- /dev/null
 +++ b/core/src/fw/gr4v120/aspect/uiskin/wheel.ts
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,117 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/** Native list records, controller callbacks and hit testing retained; geometry is private to three controllers. */
 +import {UI_SKIN_DESIGN as D} from './design';
@@ -12743,7 +12944,7 @@ new file mode 100644
 +import {installUiSkinPrivateFrame} from './privateframe';
 +import type {SkinAsset,UiSkinRuntimeReport} from './runtime';
 +import {adr,adrHex} from '../../target';
-+export interface UiSkinWheelOptions {catalogAddress?:number;catalogCapacity?:number;inkTableAddress?:number;catalogHighestId?:number}
++export interface UiSkinWheelOptions {catalogAddress?:number;catalogCapacity?:number;inkTableAddress?:number;catalogHighestId?:number;adjBorderFunction?:number}
 +export function installUiSkinWheel(patch:Patch,assets:Record<string,SkinAsset>,options:UiSkinWheelOptions={}) {
 + const report:UiSkinRuntimeReport={hooks:[],symbols:{},fallbacks:[]};
 + const addr=(r:string,n:number)=>`movw ${r},#${n&65535}; movt ${r},#${n>>>16}`;
@@ -12826,7 +13027,17 @@ new file mode 100644
 + patch.setWord(topSelectedVt+0x4c,noDraw,'uiSkin top function root owns single glyph pass');patch.setWord(topIconVt+0x4c,noDraw,'uiSkin top function root owns single glyph pass');
 + // Header+list preparation is called inside each private Controller::Render lock, before native pre-draw.
 + // The header (the page title) is secondary white, ink 233: the text helper's second ink is then 237, transparent, so no dark outline.
-+ const prepare=emit('prepare',`push {r4,r5,r6,r7,r8,r9,r10,r11,ip,lr}; sub sp,sp,#32; mov r4,r0; ldr r0,[r4]; ${addr('r1',controllers[0])}; cmp r0,r1; moveq r11,#1; addeq r5,r4,#0x15c; addeq r8,r5,#96; beq begin; ${addr('r1',controllers[1])}; cmp r0,r1; beq small; ${addr('r1',controllers[2])}; cmp r0,r1; bne end; small: mov r11,#0; add r5,r4,#0x158; add r8,r5,#28; begin: ldr r0,[r5]; mov r1,#1; strb r1,[r0,#0xa0]; ldr r0,[r8]; bl #${listPre}; ldr r8,[r8]; ldr r0,[r5,#4]; movw r1,#${style.font.header}; mov r2,#233; mov r3,#0; bl #${text}; ldr r0,[r5,#4]; mov r1,#0; strb r1,[r0,#0x108]; ldr r0,[r5,#4]; ldr r1,[r8,#0x20]; movw r2,#${style.header.y}; ldr r3,[r8,#0x28]; sub r3,r3,#${style.header.reserveRight}; cmp r3,#${style.header.minWidth}; movlt r3,#${style.header.minWidth}; movw ip,#${style.header.height}; bl #${rect}; cmp r11,#0; beq small_hints; add r6,r5,#80; add r7,r5,#92; b hints; small_hints: add r6,r5,#16; add r7,r5,#24; hints: movw r9,#${style.hints.right}; hint_loop: cmp r6,r7; bhi top; ldr r10,[r7]; ldrb r0,[r10,#0x9e]; cmp r0,#0; beq next_hint; ldr r0,[r10,#0xf8]; cmp r0,#0; beq hint_ascii; movw r1,#${style.font.hint}; mov r2,#232; mov r3,#0; bl #${text}; hint_ascii: ldr r0,[r10,#0xfc]; cmp r0,#0; beq hint_width; movw r1,#${style.font.hint}; mov r2,#232; mov r3,#1; bl #${text}; hint_width: mov r0,r10; bl #${adrHex(0x5359ab28)}; mov r8,r0; ldr r0,[r10,#0xf4]; bl #${adrHex(0x5359a1bc)}; add r8,r8,r0; ldrh r0,[r10,#0xec]; add r8,r8,r0; cmp r8,#0; beq next_hint; movw ip,#${style.hints.maxContentWidth}; cmp r8,ip; movgt r8,ip; movw ip,#${2*style.hints.paddingX}; add r0,r8,ip; sub r9,r9,r0; cmp r9,#${style.hints.minLeft}; movlt r9,#${style.hints.minLeft}; str r9,[sp]; movw r0,#${style.hints.y}; str r0,[sp,#4]; str r8,[sp,#8]; movw r0,#${style.hints.height}; str r0,[sp,#12]; mov r0,r10; mov r1,sp; bl #${adrHex(0x5359abe8)}; sub r9,r9,#${style.hints.gap}; next_hint: sub r7,r7,#4; b hint_loop; top: cmp r11,#0; beq end; mov r6,#0; mov r7,#0; widths: cmp r6,#5; bhs widths_done; add r0,r5,#40; ldr r10,[r0,r6,lsl #2]; ldrb r0,[r10,#0x9e]; cmp r0,#0; moveq r0,#0; beq width_store; ldrh r0,[r10,#0xea]; bl #${metric}; movw ip,#${2*style.top.cellPaddingX}; add r0,r0,ip; cmp r0,#${style.top.minCellWidth}; movlt r0,#${style.top.minCellWidth}; cmp r0,#${style.top.maxCellWidth}; movgt r0,#${style.top.maxCellWidth}; add r7,r7,r0; add r7,r7,#${style.top.gap}; width_store: add r1,sp,#12; str r0,[r1,r6,lsl #2]; add r6,r6,#1; b widths; widths_done: ${addr('ip',2*style.top.outerPaddingX-style.top.gap)}; add r7,r7,ip; movw r9,#${style.top.right}; sub r9,r9,r7; add r9,r9,#${style.top.outerPaddingX}; mov r6,#0; cells: cmp r6,#5; bhs end; add r0,sp,#12; ldr r8,[r0,r6,lsl #2]; cmp r8,#0; beq next_cell; add r0,r5,#40; ldr r10,[r0,r6,lsl #2]; mov r0,r10; mov r1,r9; movw r2,#${style.top.y}; mov r3,r8; movw ip,#${style.top.height}; bl #${rect}; mov r0,#1; strb r0,[r10,#0xf0]; strb r0,[r10,#0xf1]; ${addr('r0',topIconVt)}; ldrb r1,[r4,#0x1fc]; cmp r1,r6; ${addr('r1',topSelectedVt)}; moveq r0,r1; str r0,[r10]; add r9,r9,r8; add r9,r9,#${style.top.gap}; next_cell: add r6,r6,#1; b cells; end: add sp,sp,#32; pop {r4,r5,r6,r7,r8,r9,r10,r11,ip,pc}`);
++ const defaultHeaderRect=`ldr r0,[r5,#4]; ldr r1,[r8,#0x20]; movw r2,#${style.header.y}; ldr r3,[r8,#0x28]; sub r3,r3,#${style.header.reserveRight}; cmp r3,#${style.header.minWidth}; movlt r3,#${style.header.minWidth}; movw ip,#${style.header.height}; bl #${rect}`;
++ const borderTitleInset=18;
++ const headerRect=options.adjBorderFunction===undefined?defaultHeaderRect:`
++   cmp r11,#0; beq default_header; mov r0,r4; ldrb r1,[r4,#0x1fc]; bl #${adrHex(0x531beab8)}
++   cmp r0,#${options.adjBorderFunction}; bne default_header
++   ldr r0,[r5,#4]; mov r1,#${borderTitleInset}; movw r2,#${style.header.y}
++   ldr r3,[r8,#0x20]; sub r3,r3,#${2*borderTitleInset}; movw ip,#${style.header.height}; bl #${rect}
++   b header_done
++   default_header: ${defaultHeaderRect}
++   header_done:`;
++ const prepare=emit('prepare',`push {r4,r5,r6,r7,r8,r9,r10,r11,ip,lr}; sub sp,sp,#32; mov r4,r0; ldr r0,[r4]; ${addr('r1',controllers[0])}; cmp r0,r1; moveq r11,#1; addeq r5,r4,#0x15c; addeq r8,r5,#96; beq begin; ${addr('r1',controllers[1])}; cmp r0,r1; beq small; ${addr('r1',controllers[2])}; cmp r0,r1; bne end; small: mov r11,#0; add r5,r4,#0x158; add r8,r5,#28; begin: ldr r0,[r5]; mov r1,#1; strb r1,[r0,#0xa0]; ldr r0,[r8]; bl #${listPre}; ldr r8,[r8]; ldr r0,[r5,#4]; movw r1,#${style.font.header}; mov r2,#233; mov r3,#0; bl #${text}; ldr r0,[r5,#4]; mov r1,#0; strb r1,[r0,#0x108]; ${headerRect}; cmp r11,#0; beq small_hints; add r6,r5,#80; add r7,r5,#92; b hints; small_hints: add r6,r5,#16; add r7,r5,#24; hints: movw r9,#${style.hints.right}; hint_loop: cmp r6,r7; bhi top; ldr r10,[r7]; ldrb r0,[r10,#0x9e]; cmp r0,#0; beq next_hint; ldr r0,[r10,#0xf8]; cmp r0,#0; beq hint_ascii; movw r1,#${style.font.hint}; mov r2,#232; mov r3,#0; bl #${text}; hint_ascii: ldr r0,[r10,#0xfc]; cmp r0,#0; beq hint_width; movw r1,#${style.font.hint}; mov r2,#232; mov r3,#1; bl #${text}; hint_width: mov r0,r10; bl #${adrHex(0x5359ab28)}; mov r8,r0; ldr r0,[r10,#0xf4]; bl #${adrHex(0x5359a1bc)}; add r8,r8,r0; ldrh r0,[r10,#0xec]; add r8,r8,r0; cmp r8,#0; beq next_hint; movw ip,#${style.hints.maxContentWidth}; cmp r8,ip; movgt r8,ip; movw ip,#${2*style.hints.paddingX}; add r0,r8,ip; sub r9,r9,r0; cmp r9,#${style.hints.minLeft}; movlt r9,#${style.hints.minLeft}; str r9,[sp]; movw r0,#${style.hints.y}; str r0,[sp,#4]; str r8,[sp,#8]; movw r0,#${style.hints.height}; str r0,[sp,#12]; mov r0,r10; mov r1,sp; bl #${adrHex(0x5359abe8)}; sub r9,r9,#${style.hints.gap}; next_hint: sub r7,r7,#4; b hint_loop; top: cmp r11,#0; beq end; mov r6,#0; mov r7,#0; widths: cmp r6,#5; bhs widths_done; add r0,r5,#40; ldr r10,[r0,r6,lsl #2]; ldrb r0,[r10,#0x9e]; cmp r0,#0; moveq r0,#0; beq width_store; ldrh r0,[r10,#0xea]; bl #${metric}; movw ip,#${2*style.top.cellPaddingX}; add r0,r0,ip; cmp r0,#${style.top.minCellWidth}; movlt r0,#${style.top.minCellWidth}; cmp r0,#${style.top.maxCellWidth}; movgt r0,#${style.top.maxCellWidth}; add r7,r7,r0; add r7,r7,#${style.top.gap}; width_store: add r1,sp,#12; str r0,[r1,r6,lsl #2]; add r6,r6,#1; b widths; widths_done: ${addr('ip',2*style.top.outerPaddingX-style.top.gap)}; add r7,r7,ip; movw r9,#${style.top.right}; sub r9,r9,r7; add r9,r9,#${style.top.outerPaddingX}; mov r6,#0; cells: cmp r6,#5; bhs end; add r0,sp,#12; ldr r8,[r0,r6,lsl #2]; cmp r8,#0; beq next_cell; add r0,r5,#40; ldr r10,[r0,r6,lsl #2]; mov r0,r10; mov r1,r9; movw r2,#${style.top.y}; mov r3,r8; movw ip,#${style.top.height}; bl #${rect}; mov r0,#1; strb r0,[r10,#0xf0]; strb r0,[r10,#0xf1]; ${addr('r0',topIconVt)}; ldrb r1,[r4,#0x1fc]; cmp r1,r6; ${addr('r1',topSelectedVt)}; moveq r0,r1; str r0,[r10]; add r9,r9,r8; add r9,r9,#${style.top.gap}; next_cell: add r6,r6,#1; b cells; end: add sp,sp,#32; pop {r4,r5,r6,r7,r8,r9,r10,r11,ip,pc}`);
 + // Bounded native list fields provide actual selection/count. A stack-only native AsciiView snapshot owns no buffers.
 + const decimal=emit('decimal',`push {r4,r5,r6,lr}; mov r4,r1; mov r5,r0; cmp r5,#100; blt tens; mov r1,#100; bl #${adrHex(0x53154a70)}; add r1,r0,#48; strh r1,[r4]; add r4,r4,#2; mov r1,#100; mul r0,r0,r1; sub r5,r5,r0; b ten_always; tens: cmp r5,#10; blt ones; ten_always: mov r0,r5; mov r1,#10; bl #${adrHex(0x53154a70)}; add r1,r0,#48; strh r1,[r4]; add r4,r4,#2; mov r1,#10; mul r0,r0,r1; sub r5,r5,r0; ones: add r5,r5,#48; strh r5,[r4]; add r0,r4,#2; pop {r4,r5,r6,pc}`);
 + const page=emit('page_draw',`push {r4,r5,r6,r7,r8,r9,r10,lr}; sub sp,sp,#336; mov r4,r0; mov r5,r1; ldr r0,[r4]; ${addr('r1',controllers[0])}; cmp r0,r1; addeq r6,r4,#0x15c; moveq r10,#1; addne r6,r4,#0x158; movne r10,#0; ldr r0,[r6,#${0}]; cmp r10,#0; ldreq r7,[r6,#28]; ldrne r7,[r6,#96]; ldrb r8,[r7,#0x108]; cmp r8,#0; beq end; add r0,r7,#0x100; ldrh r9,[r0,#0x10]; cmp r9,r8; bhs end; ldr r6,[r6,#12]; mov r7,sp; mov r8,#68; copy: ldr r0,[r6]; str r0,[r7]; add r6,r6,#4; add r7,r7,#4; subs r8,r8,#1; bne copy; add r1,sp,#272; add r0,r9,#1; bl #${decimal}; mov r1,#32; strh r1,[r0]; mov r1,#47; strh r1,[r0,#2]; mov r1,#32; strh r1,[r0,#4]; add r1,r0,#6; cmp r10,#0; addeq r6,r4,#0x158; addne r6,r4,#0x15c; ldreq r7,[r6,#28]; ldrne r7,[r6,#96]; ldrb r0,[r7,#0x108]; bl #${decimal}; mov r1,#0; strh r1,[r0]; mov r0,#0; str r0,[sp,#4]; str r0,[sp,#12]; str r0,[sp,#16]; str r0,[sp,#0xfc]; ${addr('r0',adr(0x53ece200))}; str r0,[sp]; mov r0,#1; strb r0,[sp,#0x9e]; strb r0,[sp,#0xed]; movw r0,#${style.font.page}; strb r0,[sp,#0x108]; strb r0,[sp,#0x109]; mov r0,#0; strb r0,[sp,#0xec]; strb r0,[sp,#0x10a]; mov r0,#2; strb r0,[sp,#0xf4]; mov r0,#1; strb r0,[sp,#0xf5]; mov r0,#232; strb r0,[sp,#0xea]; mov r0,#236; strb r0,[sp,#0xeb]; add r0,sp,#272; str r0,[sp,#0xf0]; movw r0,#${style.page.x}; str r0,[sp,#0x30]; str r0,[sp,#0x64]; movw r0,#${style.page.y}; str r0,[sp,#0x34]; str r0,[sp,#0x68]; movw r0,#${style.page.width}; str r0,[sp,#0x38]; str r0,[sp,#0x6c]; movw r0,#${style.page.height}; str r0,[sp,#0x3c]; str r0,[sp,#0x70]; mov r0,sp; mov r1,r5; bl #${adrHex(0x53590c40)}; end: add sp,sp,#336; pop {r4,r5,r6,r7,r8,r9,r10,pc}`);

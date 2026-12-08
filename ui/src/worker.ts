@@ -3,7 +3,6 @@ import { Engine, encodeShutdownPicture } from '@grmod/core';
 import type { BuildOptions, CameraModel, RatioSpec, SlotRequest, SoftFocusRequest } from '@grmod/core';
 import { FILM_PREVIEW_WIDTH, FILM_PREVIEW_HEIGHT, filmEdgePreviewIndex, filmEdgePreviewRgba } from '@grmod/core/src/fw/gr4v121/aspect/filmedge-previews';
 import { filmEdgeChoices } from '@grmod/core/src/fw/gr4v121/aspect/filmedge-selection';
-import { grBorderPreview } from '@grmod/core/src/fw/gr4v121/aspect/gr-border-images';
 import type { BorderPreview } from './film-edge';
 
 let engine: Engine | null = null;
@@ -53,7 +52,7 @@ ctx.onmessage = async (ev: MessageEvent<Req>) => {
       }
       case 'filmEdgePreview': {
         const { selection } = m;
-        const result = selection.format === 'GR' ? grBorderPreview(selection.style) : {
+        const result = {
           width: FILM_PREVIEW_WIDTH,
           height: FILM_PREVIEW_HEIGHT,
           rgba: filmEdgePreviewRgba(filmEdgePreviewIndex(filmEdgeChoices([selection.stock])[0], selection.format === '120')),

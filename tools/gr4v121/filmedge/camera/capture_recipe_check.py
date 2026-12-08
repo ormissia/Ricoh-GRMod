@@ -87,17 +87,37 @@ def check_gr_geometry(cam, recipe, context, module):
     shot = recipe.shoot
     selection = cam.r32(context + 26*4)
     calculator = sim.OBJ + 0x3700100
+    setter, params, image_type, entry = (calculator + off for off in (0x100, 0x200, 0x300, 0x480))
+    common, buffer, live = (calculator + off for off in (0x500, 0xc00, 0xd00))
+    cam.w32(common + 0x518, buffer)
+    cam.w32(buffer, live)
+    cam.w32(setter + 4, params)
+    cam.w32(params + 4, image_type)
+    cam.w32(params + 8, shot)
+    cam.w16(shot + 0x96c, 2026)
+    cam.w8(shot + 0x96e, 1)
+    cam.w8(shot + 0x96f, 1)
+    assert cam.call(0x538262c4, setter) == 1  # Native JPEG EXIF context initialization.
     cam.call(0x538ad58c, calculator)
     results = {}
     # XS keeps the emulated native checks lightweight; verify both display directions as stored.
     cam.w32(shot + 0x7dc, sim.f32(1))
     cam.w8(shot + 0x7e0, 3)
+    cam.wb(live, cam.rb(shot, 0x848))
     w, h = 1920, 1280
     matte = [(0, 0, .13658), (.02517, .02517, .22695), (.02517, .02517, .17959), (0, 0, .13658),
              (.02517, .17959, .13246), (0, 0, 0), (.02517, .02517, .17959), (0, 0, 0)]
     ordinary = cam.call(0x538ada98, calculator, shot)
-    for orientation in range(4):
-        cam.w8(shot + 0x6ac, orientation)
+    for direction, override, exif in [(0, None, 1), (1, None, 8), (2, None, 3), (3, None, 6), (0, 3, 6)]:
+        cam.w8(live + 0xd8, direction)
+        cam.w8(live + 0x6ac, direction ^ 1)
+        cam.call(0x537763ec, common, shot)  # Native FE snapshot into this capture's ShootingInfo.
+        cam.w8(live + 0xd8, direction ^ 1)
+        cam.w8(shot + 0x71e83, override is not None)
+        cam.w8(shot + 0x71e84, override or 0)
+        cam.call(0x5382669c, setter, entry)  # Write the native JPEG Orientation value.
+        assert cam.r16(entry + 0xc) == exif
+        orientation = override if override is not None else direction
         for style, margins in enumerate(matte, 1):
             cam.w8(sim.CUR + 4 + 0x9af, 0xc0 + style)
             assert cam.call(selection) == 0x100 + style
@@ -112,9 +132,41 @@ def check_gr_geometry(cam, recipe, context, module):
             assert cam.r32(recipe.prop + 0x134) == target
             assert cam.r32(recipe.prop + 0x138) == maximum
             cam.call(module, context, 24, shot, 0)
-            results[f"{style:02d}/{orientation}"] = [fw, fh]
+            suffix = '/RAW' if override is not None else ''
+            results[f'{style:02d}/{orientation}{suffix}'] = [fw, fh]
     cam.call(0x538ad56c, calculator)
     return results
+
+
+def check_play_switch(cam, recipe, context, module):
+    cam.w8(sim.CUR + 4 + 0x9af, 0xd1)  # GR style 1 with Apply Only selected.
+    assert cam.call(cam.r32(context + 26*4)) == 0x101
+    cam.w8(recipe.shoot + 0x71e83, 0)
+    cam.call(0x53737450, recipe.prop)
+    event, payload = (sim.OBJ + off for off in (0x3701100, 0x3701200))
+    cam.w32(event + 4, payload)
+    cam.w8(payload, 2)
+    cam.w32(payload + 4, 0)
+    actions = []
+
+    def dispatch(_uc, *_):
+        actions.append(cam.reg(UC_ARM_REG_R1))
+        cam._ret(1)
+
+    handler = cam.mu.hook_add(UC_HOOK_CODE, dispatch, begin=0x53258098, end=0x53258098)
+    cases = [(0x08000003, 0x1f, 9, False), (0x04000001, 0x1d, 0x15, False)]
+    cases += [(screen, 0x1d, 0x15, True) for screen in (0x08000000, 0x08000002, 0x08000003,
+                                                      0x0800000d, 0x08000010, 0x08000011)]
+    for screen, raw, action, opens in cases:
+        cam.w32(sim.APP_Q, screen)
+        cam.w16(event, raw)
+        cam.call(0x5325825c, 0, event)
+        assert actions[-1] == action
+        assert bool(cam.call(module, context, 31, 0, 0)) == opens, (hex(screen), hex(raw))
+        cam.call(module, context, 39, 0, 0)
+    cam.mu.hook_del(handler)
+    cam.call(module, context, 24, recipe.shoot, 0)
+    return len(cases)
 
 
 def check(rtos):
@@ -183,7 +235,8 @@ def check(rtos):
             'three_store_shooting_infos': [hex(p) for _, p in store_keys],
             'capture_matches_recipe_shot': key_reads == [(0x34, photo)],
             'jpeg_sizes': check_jpeg_sizes(cam, recipe, context, module),
-            'gr_jpeg_sizes': check_gr_geometry(cam, recipe, context, module)}
+            'gr_jpeg_sizes': check_gr_geometry(cam, recipe, context, module),
+            'play_switch_cases': check_play_switch(cam, recipe, context, module)}
 
 
 if __name__ == '__main__':

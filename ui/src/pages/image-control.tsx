@@ -7,7 +7,8 @@ import { loadFirmwareFile, outputFirmware, setPage, useStore, filmCountChoosable
 import { isFirmware } from './files';
 import { PreviewPane } from './preview';
 import { ExtraSlotCard, ExtrasHead, FilmCountHead, PhotoFitHead, SlotCard } from './slot-cards';
-import { LookOrderView, reducedMotion } from './look-order';
+import { LookOrderView } from './look-order';
+import { reducedMotion } from './menu-order';
 
 /** The slot cards on the left, the preview on the right (the additions have a page of their own). */
 function IcBody() {

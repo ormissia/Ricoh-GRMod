@@ -20,18 +20,18 @@ static Gr135Bytes selected(Gr135Bytes bank, unsigned stock) {
 }
 
 static unsigned exif_orientation(const uint8_t *shot) {
-    /* The ordinary EXIF setter uses +0x6ac; RAW development can supply an explicit override. */
-    unsigned value = shot[0x71e83] ? shot[0x71e84] : shot[0x6ac];
+    /* The native EXIF setter reads this shot's direction or its RAW development override. */
+    unsigned value = shot[0x71e83] ? shot[0x71e84] : shot[0xd8];
     return value <= 3 ? value : 0;
 }
 
-int gr135_plan_border(Gr135ShotPlan *plan, const void *shot, unsigned selection, Gr135Bytes bank,
-                      unsigned source_width, unsigned source_height) {
+int gr135_border_layout(Gr135ShotPlan *plan, unsigned selection, Gr135Bytes bank,
+                       unsigned source_width, unsigned source_height, unsigned orientation) {
     *plan = (Gr135ShotPlan){0};
-    if (!shot || !source_width || !source_height || source_width > 6192 || source_height > 4128 ||
+    if (!source_width || !source_height || source_width > 6192 || source_height > 4128 ||
         source_width % 2)
         return 0;
-    plan->orientation = exif_orientation(shot);
+    plan->orientation = orientation;
     if (selection >= GR_BORDER_SELECTION) {
         unsigned style = selection-GR_BORDER_SELECTION;
         GrBorderLayout layout;
@@ -55,28 +55,44 @@ int gr135_plan_border(Gr135ShotPlan *plan, const void *shot, unsigned selection,
         plan->stock = profile;
         plan->medium = selection & 1;
     }
-    plan->shot = shot;
     plan->source_width = (uint16_t)source_width;
     plan->source_height = (uint16_t)source_height;
     return 1;
 }
 
+int gr135_plan_border(Gr135ShotPlan *plan, const void *shot, unsigned selection, Gr135Bytes bank,
+                      unsigned source_width, unsigned source_height) {
+    if (!shot) {
+        *plan = (Gr135ShotPlan){0};
+        return 0;
+    }
+    if (!gr135_border_layout(plan, selection, bank, source_width, source_height, exif_orientation(shot)))
+        return 0;
+    plan->shot = shot;
+    return 1;
+}
+
 /* The camera writes EXIF from the final per-shot APEX values using these same lookup tables. */
-static unsigned apex_index(const uint8_t *p, int shift, unsigned last) {
+static unsigned apex_index(uint32_t bits, int shift, unsigned last) {
     float v;
-    memcpy(&v, p, sizeof(v));
+    memcpy(&v, &bits, sizeof(v));
     float index = 3.0f*v + shift;
     if (!(index > 0)) return 0;
     if (index >= last) return last;
     return (unsigned)(index+0.5f);
 }
 
+GrBorderExposure gr135_apex_exposure(const uint32_t apex[3], const GrExposureTables *tables) {
+    unsigned av = apex_index(apex[0], 0, 39);
+    unsigned tv = apex_index(apex[1], 15, 59);
+    unsigned sv = apex_index(apex[2], -3, 51);
+    return (GrBorderExposure){tables->aperture[av], tables->shutter[tv][0], tables->shutter[tv][1], tables->iso[sv]};
+}
+
 GrBorderExposure gr135_capture_exposure(const void *opaque, const GrExposureTables *tables) {
     const uint8_t *shot = opaque;
-    unsigned av = apex_index(shot+0xb98, 0, 39);
-    unsigned tv = apex_index(shot+0xb9c, 15, 59);
-    unsigned sv = apex_index(shot+0xba0, -3, 51);
-    GrBorderExposure expo = {tables->aperture[av], tables->shutter[tv][0], tables->shutter[tv][1], tables->iso[sv]};
+    const uint32_t apex[] = {little_word(shot+0xb98), little_word(shot+0xb9c), little_word(shot+0xba0)};
+    GrBorderExposure expo = gr135_apex_exposure(apex, tables);
     if (shot[0x770] == 9 || shot[0x770] == 10) {
         uint64_t us;
         memcpy(&us, shot+0x940, sizeof(us));

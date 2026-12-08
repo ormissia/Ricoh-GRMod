@@ -7,12 +7,13 @@ import subprocess
 import zlib
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 FONTS = ROOT / "node_modules/@fontsource/barlow-condensed/files"
 PREVIEWS = ROOT / "core/src/fw/gr4v121/aspect/gr-border-previews.ts"
+APP_PREVIEWS = ROOT / "ui/src/assets/gr-border-previews"
 
 
 def font(weight, slanted=False):
@@ -33,12 +34,12 @@ def text_mask(text, face, tracking=0):
 
 
 def write_art(output):
-    regular, medium, italic = font(400), font(500), font(500, True)
+    regular, italic = font(400), font(500, True)
     masks = {
         "MARK": Image.open(HERE / "gr-mark.png").convert("RGBA").getchannel("A"),
-        "MODEL": text_mask("RICOH GR IV HDF", medium),
         "LENS": text_mask("GR LENS", regular),
-        "WORDMARK": text_mask("RICOH GR", italic, tracking=18),
+        "WORDMARK": text_mask("RICOH GR IV", italic, tracking=14),
+        "WORDMARK_HDF": text_mask("HDF", italic, tracking=12),
         "GREETING": text_mask("MERRY CHRISTMAS", regular, tracking=6),
         "TREE": Image.open(HERE / "gr-festive.png").convert("RGBA").getchannel("A"),
         "APERTURE": text_mask("Aperture", regular),
@@ -80,84 +81,90 @@ def fit(img, size):
     return out
 
 
-def style_logo(style):
-    zoom = 4
-    image = Image.new("RGBA", (40 * zoom, 40 * zoom))
+def menu_tile():
+    image = Image.new("RGBA", (40, 40))
+    ImageDraw.Draw(image).rectangle((1, 1, 38, 38), fill="#353536", outline="#808080")
+    return image
+
+
+def border_icon():
+    image = menu_tile()
     draw = ImageDraw.Draw(image)
-    ink, paper, slate, copper = "#17242b", "#f2eee4", "#4c6871", "#d49c71"
+    draw.rectangle((6, 8, 33, 31), outline="white", width=2)
+    draw.rectangle((11, 13, 28, 26), outline="white", width=2)
+    return image
 
-    def box(rect, fill, radius=0):
-        bounds = tuple(round(p * zoom) for p in rect)
-        if radius:
-            draw.rounded_rectangle(bounds, radius=radius * zoom, fill=fill)
-        else:
-            draw.rectangle(bounds, fill=fill)
 
-    def line(points, fill, width=2):
-        draw.line([(round(x * zoom), round(y * zoom)) for x, y in points], fill=fill, width=width * zoom)
-
-    def polygon(points, fill):
-        draw.polygon([(round(x * zoom), round(y * zoom)) for x, y in points], fill=fill)
-
-    box((1, 1, 38, 38), "#d5d0c3" if style <= 5 else "#a1aaaa", 7)
-    box((2, 2, 37, 37), paper if style <= 5 else ink, 6)
+def style_logo(style):
+    image = menu_tile()
+    draw = ImageDraw.Draw(image)
+    white = "white"
     if style == 1:
-        box((6, 8, 33, 24), slate, 2)
-        box((7, 28, 11, 32), ink, 1)
-        line([(14, 29), (24, 29)], ink)
-        line([(14, 33), (19, 33)], slate, 1)
+        draw.rectangle((7, 7, 32, 23), outline=white, width=2)
+        draw.rectangle((8, 27, 12, 31), fill=white)
+        draw.rectangle((16, 27, 28, 28), fill=white)
+        draw.rectangle((16, 31, 23, 31), fill=white)
     elif style == 2:
-        line([(13, 8), (26, 8)], ink)
-        box((7, 13, 32, 26), slate, 2)
-        line([(15, 31), (24, 31)], ink)
+        draw.rectangle((7, 12, 32, 26), outline=white, width=2)
+        draw.rectangle((15, 7, 24, 8), fill=white)
+        draw.rectangle((13, 30, 26, 32), fill=white)
     elif style == 3:
-        box((9, 7, 30, 25), slate)
-        polygon([(10, 24), (19, 14), (29, 24)], "#829ca0")
-        line([(13, 31), (26, 31)], ink)
+        draw.rectangle((8, 6, 31, 33), fill=white)
+        draw.rectangle((11, 9, 28, 24), fill="#353536")
+        draw.rectangle((14, 28, 25, 29), fill="#353536")
     elif style == 4:
-        box((4, 7, 35, 26), slate)
-        polygon([(4, 25), (18, 15), (35, 24), (35, 26), (4, 26)], "#829ca0")
-        line([(13, 31), (26, 31)], ink)
+        draw.rectangle((6, 9, 33, 30), outline=white, width=2)
+        draw.rectangle((7, 22, 32, 23), fill=white)
+        draw.rectangle((14, 26, 25, 27), fill=white)
     elif style == 5:
-        line([(12, 7), (27, 7)], ink)
-        box((7, 12, 32, 24), slate, 1)
-        for x in (8, 17, 26):
-            line([(x, 29), (x + 5, 29)], ink)
-            line([(x, 33), (x + 4, 33)], slate, 1)
+        draw.rectangle((7, 12, 32, 24), outline=white, width=2)
+        draw.rectangle((13, 7, 26, 8), fill=white)
+        for x in (9, 18, 27):
+            draw.rectangle((x, 29, x + 3, 30), fill=white)
     elif style == 6:
-        box((5, 5, 34, 34), slate, 2)
-        polygon([(5, 33), (18, 13), (32, 33)], "#304952")
-        line([(16, 23), (19, 15)], paper)
-        line([(22, 23), (25, 15)], paper)
-        line([(15, 19), (25, 19)], paper, 1)
-        for x in (9, 17, 25):
-            line([(x, 29), (x + 4, 29)], paper, 1)
+        draw.rectangle((7, 7, 32, 32), outline=white, width=2)
+        draw.line(((15, 22), (18, 13)), fill=white, width=2)
+        draw.line(((21, 22), (24, 13)), fill=white, width=2)
+        draw.line(((16, 17), (23, 17)), fill=white, width=2)
+        for x in (11, 18, 25):
+            draw.rectangle((x, 26, x + 3, 27), fill=white)
     elif style == 7:
-        box((7, 7, 32, 25), copper, 2)
-        box((9, 9, 30, 23), "#364750", 1)
-        line([(12, 31), (27, 31)], copper)
+        draw.rectangle((6, 7, 33, 32), outline=white, width=2)
+        draw.rectangle((10, 11, 29, 23), outline="#a8a8a8", width=2)
+        draw.rectangle((14, 27, 25, 28), fill=white)
     else:
-        polygon([(20, 7), (22, 10), (25, 10), (23, 12), (24, 15), (20, 13), (17, 15), (18, 12), (16, 10), (19, 10)], copper)
-        polygon([(20, 15), (14, 24), (17, 24), (11, 30), (29, 30), (23, 24), (26, 24)], "#e4c4a0")
-        line([(20, 31), (20, 34)], copper)
-    return image.resize((40, 40), Image.Resampling.LANCZOS)
+        draw.rectangle((7, 7, 32, 32), outline=white, width=2)
+        draw.point(((19, 11), (20, 11)), fill=white)
+        draw.polygon(((19, 14), (14, 21), (16, 21), (12, 26),
+                      (27, 26), (23, 21), (25, 21), (20, 14)), fill=white)
+        draw.rectangle((19, 27, 20, 28), fill=white)
+    return image
+
+
+def render_sample(renderer, photo, style):
+    ppm = subprocess.check_output([renderer, str(style), str(photo.width), str(photo.height), "0"],
+                                  input=photo.tobytes())
+    return Image.open(io.BytesIO(ppm))
 
 
 def build_previews(renderer):
-    photo = Image.open(ROOT / "ui/src/assets/preview.jpg").convert("RGB")
+    original = Image.open(ROOT / "ui/src/assets/preview.jpg").convert("RGB")
+    original = original.crop((0, 0, original.width & ~1, original.height))
+    photo = original.copy()
     photo.thumbnail((600, 400), Image.Resampling.LANCZOS)
     photo = photo.crop((0, 0, photo.width & ~1, photo.height))
     big = (180, 120)
     gallery, icons = [], []
+    APP_PREVIEWS.mkdir(parents=True, exist_ok=True)
     for style in range(1, 9):
-        ppm = subprocess.check_output([renderer, str(style), str(photo.width), str(photo.height), "0"],
-                                      input=photo.tobytes())
-        picture = Image.open(io.BytesIO(ppm))
-        gallery.append(pack(fit(picture, big)))
+        gallery.append(pack(fit(render_sample(renderer, photo, style), big)))
         icons.append(pack(style_logo(style)))
-    mark = Image.new("RGBA", (44, 40), (63, 63, 63, 0))
-    image = Image.open(HERE / "gr-mark.png").convert("RGBA")
-    mark.alpha_composite(fit(image, (36, 34)), (4, 3))
+        sample = render_sample(renderer, original, style)
+        sample = ImageOps.contain(sample, (1440, 960), Image.Resampling.LANCZOS)
+        sample.save(APP_PREVIEWS / f"{style}.jpg", quality=92, subsampling=0, optimize=True)
+    entry = border_icon()
+    format_icon = Image.new("RGBA", (44, 40))
+    format_icon.alpha_composite(entry)
     arrays = "\n".join(
         f"export const {name} = [\n" + "".join(f"  '{value}',\n" for value in values) + "] as const;"
         for name, values in (("GR_BORDER_PREVIEWS", gallery), ("GR_BORDER_ICONS", icons))
@@ -165,4 +172,5 @@ def build_previews(renderer):
     PREVIEWS.write_text("// SPDX-License-Identifier: GPL-2.0-only\n"
                         "// Generated by tools/gr4v121/filmedge/camera/build_asset.py --gr-previews.\n"
                         f"export const GR_BORDER_PREVIEW_SIZE = [{big[0]}, {big[1]}] as const;\n"
-                        f"export const GR_BORDER_FORMAT_ICON = '{pack(mark)}';\n" + arrays + "\n")
+                        f"export const GR_BORDER_ICON = '{pack(entry)}';\n"
+                        f"export const GR_BORDER_FORMAT_ICON = '{pack(format_icon)}';\n" + arrays + "\n")

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "capture_input.h"
+#include "pending_review.h"
 #include "review_screen.h"
 #include "vector_page.h"
 #include <string.h>
@@ -180,6 +181,42 @@ static void publish_preview(const Gr135CaptureServices *s, GrFrame422 *owned, co
     sync_frame(s, owned);
 }
 
+/* Compose the first playback frame from this shot's cropped pixels before sizing the full canvas. */
+static int publish_review_preview(const Gr135CaptureServices *s, const Gr135ShotPlan *p,
+                                  const GrFrame422 *source, void *pool) {
+    unsigned limit_x = p->orientation & 1 ? GR_REVIEW_HEIGHT : GR_REVIEW_WIDTH;
+    unsigned limit_y = p->orientation & 1 ? GR_REVIEW_WIDTH : GR_REVIEW_HEIGHT;
+    unsigned sx = (limit_x << 16) / p->width, sy = (limit_y << 16) / p->height;
+    unsigned scale = sx < sy ? sx : sy;
+    unsigned w = (source->width * scale >> 16) & ~1u;
+    unsigned h = (source->height * scale >> 16) & ~1u;
+    if (!w || !h) return 0;
+
+    GrBorderLayout border;
+    Film135 film = {0};
+    int sized = p->gr_style ? gr_border_layout(p->gr_style, p->orientation, w, h, &border)
+                           : gr_film_open(&film, w, h, p->stock.data, p->stock.bytes, p->frame, s->raster_memory);
+    int published = 0;
+    if (sized) {
+        unsigned width = p->gr_style ? border.width : film.width;
+        unsigned height = p->gr_style ? border.height : film.height;
+        unsigned source_plane = w * h, framed_plane = width * height;
+        uint8_t *buffer = s->allocate(pool, 2 * (source_plane + framed_plane), 0);
+        if (buffer) {
+            GrFrame422 reduced = {buffer, buffer + source_plane, source_plane, source_plane, w, h, w};
+            uint8_t *canvas = buffer + 2 * source_plane;
+            GrFrame422 framed = {canvas, canvas + framed_plane, framed_plane, framed_plane, width, height, width};
+            if (gr422_resize(source, &reduced) &&
+                (p->gr_style ? gr_border_draw(p->gr_style, &border, &p->exposure, &reduced, &framed)
+                             : gr135_frame422(&film, &reduced, &framed)))
+                published = s->preview_ready(s->restore_context, &framed, (FilmRect){0, 0, width, height});
+            s->release(pool, buffer);
+        }
+    }
+    film135_destroy(&film);
+    return published;
+}
+
 uintptr_t gr135_capture_encode(const Gr135CaptureServices *s, const Gr135ShotPlan *p, void *encoder,
                                const Gr135JpegArgs *args, Gr135EncodedPhoto *result) {
     Gr135JpegConfig *cfg = args->config;
@@ -204,18 +241,23 @@ uintptr_t gr135_capture_encode(const Gr135CaptureServices *s, const Gr135ShotPla
     Film135 film = {0};
     void *pool = NULL;
     uint8_t *base = NULL;
-    int ready = 0;
+    int ready = 0, review_ready = 0;
     GrBorderLayout border = {p->width, p->height, p->orientation, p->photo, p->artwork};
     if (inputs(cfg, source) && source[0].width == p->source_width && source[0].height == p->source_height &&
-        p->width <= (UINT16_MAX & ~63u) &&
-        (p->gr_style || (p->frame && gr_film_open(&film, source[0].width, source[0].height, p->stock.data,
-                                                 p->stock.bytes, p->frame, s->raster_memory) &&
-                          film.width == p->width && film.height == p->height))) {
+        p->width <= (UINT16_MAX & ~63u) && (p->gr_style || p->frame)) {
+        pool = s->image_pool();
+        if (pool && s->preview_ready) {
+            sync_frame(s, source);
+            review_ready = publish_review_preview(s, p, source, pool);
+        }
+    }
+    if (pool && (p->gr_style || (gr_film_open(&film, source[0].width, source[0].height, p->stock.data,
+                                             p->stock.bytes, p->frame, s->raster_memory) &&
+                                film.width == p->width && film.height == p->height))) {
         unsigned w[3] = {p->width, source[1].width, source[2].width};
         unsigned h[3] = {p->height, source[1].height, source[2].height};
         const uint64_t total = 2ull * ((w[0] + 63) & ~63u) * h[0] + 2u * (768u * 480u + 192u * 120u);
-        pool = s->image_pool();
-        if (pool && total <= UINT32_MAX)
+        if (total <= UINT32_MAX)
             base = s->allocate(pool, (uint32_t)total, 0);
         if (base && !((uintptr_t)base & 63)) {
             uint8_t *next = base;
@@ -225,13 +267,14 @@ uintptr_t gr135_capture_encode(const Gr135CaptureServices *s, const Gr135ShotPla
                 next += fresh[i].y_bytes + fresh[i].cbcr_bytes;
             }
             active[0] = (FilmRect){0, 0, p->width, p->height};
-            sync_frame(s, source);
+            if (!s->preview_ready)
+                sync_frame(s, source);
             int drawn = p->gr_style ? gr_border_draw(p->gr_style, &border, &p->exposure, source, fresh)
                                     : gr135_frame422(&film, source, fresh);
             ready = drawn && gr135_preview422(fresh, fresh + 1, active + 1) &&
                     gr135_preview422(fresh, fresh + 2, active + 2);
             if (ready) {
-                if (s->preview_ready)
+                if (!review_ready && s->preview_ready)
                     s->preview_ready(s->restore_context, fresh + 1, active[1]);
                 sync_bytes(s, base, (uint32_t)total);
             }

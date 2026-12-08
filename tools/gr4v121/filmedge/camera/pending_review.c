@@ -77,7 +77,7 @@ static unsigned source_offset(const GrFrame422 *frame, FilmRect area, unsigned o
 static void screen420(uint8_t *pixels, const GrFrame422 *frame, FilmRect active, unsigned orientation) {
     const unsigned width = GR_REVIEW_WIDTH, height = GR_REVIEW_HEIGHT, y_bytes = width * height;
     uint8_t *chroma = pixels + y_bytes;
-    if (!orientation) {
+    if (!orientation && frame->width == width && frame->height == height) {
         for (unsigned y = 0; y < height; ++y)
             memcpy(pixels + y * width, frame->y + y * frame->stride, width);
         for (unsigned y = 0; y < height; y += 2) {
@@ -124,11 +124,11 @@ static void screen420(uint8_t *pixels, const GrFrame422 *frame, FilmRect active,
     }
 }
 
-void gr135_review_publish(Gr135ReviewCache *cache, uint32_t shot, const GrFrame422 *frame, FilmRect active,
-                          unsigned orientation, void *pool, void *(*allocate)(void *, uint32_t, uint32_t),
-                          void (*release)(void *, void *)) {
+int gr135_review_publish(Gr135ReviewCache *cache, uint32_t shot, const GrFrame422 *frame, FilmRect active,
+                         unsigned orientation, void *pool, void *(*allocate)(void *, uint32_t, uint32_t),
+                         void (*release)(void *, void *)) {
     if (!shot || shot != gr135_review_latest(cache))
-        return;
+        return 0;
     for (unsigned i = 0; i < sizeof(cache->slots) / sizeof(cache->slots[0]); ++i) {
         Gr135ReviewSlot *slot = &cache->slots[i];
         if (!try_lock(slot))
@@ -148,11 +148,9 @@ void gr135_review_publish(Gr135ReviewCache *cache, uint32_t shot, const GrFrame4
         }
         int ready = slot->shot == shot;
         gr135_review_drop(cache, slot);
-        if (!ready)
-            gr135_review_retire(cache, shot);
-        return;
+        return ready;
     }
-    gr135_review_retire(cache, shot);
+    return 0;
 }
 
 Gr135ReviewSlot *gr135_review_take(Gr135ReviewCache *cache, uint32_t shot) {
