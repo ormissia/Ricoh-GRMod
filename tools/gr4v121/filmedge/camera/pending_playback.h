@@ -13,6 +13,7 @@ typedef struct {
     struct { uint32_t photo, key; const void *store_image; } files[3];
     uint32_t written_photo, retry, deferred, index_generation;
     uint8_t media, options, index_retries, index_wait;
+    uint32_t preview_retry;
 } Gr135PendingPlayback;
 
 void gr135_playback_button(Gr135PendingPlayback *play, const Gr135ReviewCache *cache);

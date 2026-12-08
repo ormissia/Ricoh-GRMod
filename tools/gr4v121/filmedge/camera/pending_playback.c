@@ -141,15 +141,18 @@ static int present(Gr135PendingPlayback *play, Gr135ReviewCache *cache, uint32_t
     return 0;
 }
 
-static void try_preview(Gr135PendingPlayback *play, Gr135ReviewCache *cache, uint32_t generation, uint32_t photo) {
+/* Return true only when this photo has a preview and the display could not accept it. */
+static int try_preview(Gr135PendingPlayback *play, Gr135ReviewCache *cache, uint32_t generation, uint32_t photo) {
     if (!photo || __atomic_load_n(&play->shown, __ATOMIC_ACQUIRE) == generation)
-        return;
+        return 0;
     Gr135ReviewSlot *lease = gr135_review_take(cache, photo);
-    if (lease) {
-        if (present(play, cache, generation, lease))
-            __atomic_store_n(&play->shown, generation, __ATOMIC_RELEASE);
-        gr135_review_drop(cache, lease);
-    }
+    if (!lease)
+        return 0;
+    int displayed = present(play, cache, generation, lease);
+    if (displayed)
+        __atomic_store_n(&play->shown, generation, __ATOMIC_RELEASE);
+    gr135_review_drop(cache, lease);
+    return !displayed;
 }
 
 static int awaiting_file(const Gr135PendingPlayback *play, const Gr135ReviewCache *cache, uint32_t photo) {
@@ -162,7 +165,7 @@ void gr135_playback_initialize(Gr135PendingPlayback *play, Gr135ReviewCache *cac
     if (play) {
         uint32_t generation = (media >> 8) | ((options >> 8) << 24);
         uint32_t photo = wanted(play, cache, generation);
-        if (awaiting_file(play, cache, photo)) {
+        if (photo && photo == gr135_review_latest(cache)) {
             play->media = media;
             play->options = options;
             __atomic_store_n(&play->deferred, generation, __ATOMIC_RELEASE);
@@ -188,12 +191,17 @@ void gr135_playback_single(Gr135PendingPlayback *play, Gr135ReviewCache *cache, 
     }
     uint32_t generation = take_command(play, command);
     uint32_t photo = wanted(play, cache, generation);
-    if (generation && !photo) {
+    /* A completed write still leaves the album lookup and decode ahead. */
+    int preview_blocked = try_preview(play, cache, generation, photo);
+    if (generation && !wanted(play, cache, generation)) {
         drop_single(controller, command);
         return;
     }
-    if (awaiting_file(play, cache, photo)) {
-        try_preview(play, cache, generation, photo);
+    int writing = awaiting_file(play, cache, photo);
+    if (writing || (preview_blocked && play->preview_retry != generation)) {
+        /* Give the LCD one timer tick before starting an already written file. */
+        if (!writing)
+            play->preview_retry = generation;
         /* Drop this mailbox descriptor without sending the native failure reply. */
         drop_single(controller, command);
         if (wanted(play, cache, generation))

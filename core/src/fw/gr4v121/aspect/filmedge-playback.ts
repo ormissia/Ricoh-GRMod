@@ -30,7 +30,7 @@ export function installPendingFilmPlayback(p: Patch, ctx: number, module: number
   const initialize = arm(`
     push {r4, lr}; sub sp, sp, #8; ldr ip, [fp, #-0x40]; str ip, [sp]
     mov r2, r0; mov r3, r7; ${op(34)}; add sp, sp, #8; pop {r4, pc}`);
-  hook(0x536c1988, 0x536bc47c, true, initialize, 'Defer album setup while the exact capture is writing');
+  hook(0x536c1988, 0x536bc47c, true, initialize, 'Defer album setup until the pending capture can be shown');
   hook(0x536c1974, 0x536bc504, true, before(46, 'b #0x536bc504'), 'Drop deferred album setup when leaving playback');
   for (const [site, original] of [[0x536c1adc, 0x536bc614], [0x536c19e0, 0x536bc68c], [0x536c19ec, 0x536bc70c]]) {
     const browse = arm(`push {r0-r3, ip, lr}; mov r2, r0; ${op(47)}; pop {r0-r3, ip, lr}; b #${original}`);
