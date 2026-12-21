@@ -463,7 +463,7 @@ html:lang(ja) .prop-label { width: 72px; }
 .film-stock-columns section { min-width: 0; }
 .film-stock-tools { display: flex; align-items: center; gap: 6px; justify-content: space-between; min-height: 32px; }
 .film-stock-tools .input { flex: 1; min-width: 0; }
-.film-stock-list, .look-list.film-stock-order { height: min(42vh, 360px); list-style: none; padding: 4px 6px; margin: 4px 0 0; border-block: 1px solid var(--line2); }
+.film-stock-list, .look-list.film-stock-order { height: min(30vh, 280px); list-style: none; padding: 4px 6px; margin: 4px 0 0; border-block: 1px solid var(--line2); }
 .film-stock-list { overflow: auto; padding-inline: 0; }
 .film-stock-list label { display: flex; align-items: center; gap: 8px; min-height: 30px; cursor: pointer; }
 .film-stock-order .look-row { height: auto; min-height: 38px; }
@@ -471,10 +471,10 @@ html:lang(ja) .prop-label { width: 72px; }
 .film-stock-name { flex: 1; min-width: 0; }
 .film-stock-rank { min-width: 2ch; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
 .film-stock-list li[data-preview], .film-stock-order .look-row[data-selected] { background: var(--hover); }
-.film-stock-preview-space { min-height: 92px; margin-block: 12px; }
+.film-stock-preview-space { width: min(100%, 24rem, 34vh); margin: 12px auto; text-align: center; }
 .film-border-sample { min-width: 0; margin: 0; }
 .film-border-sample figcaption { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
-.film-border-sample canvas { display: block; max-width: 100%; height: auto; aspect-ratio: 16 / 3; }
+.film-border-sample canvas { display: block; width: 100%; height: auto; }
 .gr-border-picker { display: grid; grid-template-columns: minmax(16rem, 1fr) minmax(0, 2fr); gap: 16px; align-items: start; }
 .look-list.gr-border-order { padding: 3px 4px; }
 .gr-border-order .look-row { height: auto; }
@@ -482,7 +482,7 @@ html:lang(ja) .prop-label { width: 72px; }
 .gr-border-order label span { overflow-wrap: anywhere; }
 .gr-border-logo { width: 1.65rem; height: 1.65rem; flex: none; }
 .gr-border-sample { position: relative; display: grid; place-items: center; aspect-ratio: 3 / 2; background: var(--side); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-.gr-border-sample img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.gr-border-sample canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .gr-border-note { margin-block: 12px 16px; }
 @media (max-width: 620px) {
   .film-stock-columns { grid-template-columns: 1fr; gap: 12px; }

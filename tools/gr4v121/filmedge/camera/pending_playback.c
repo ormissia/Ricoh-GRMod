@@ -6,6 +6,7 @@
 #define ROM(address, result, ...) ((result (*)(__VA_ARGS__))(uintptr_t)(address))
 #define app ROM(0x53240cac, void *, void)
 #define app_queue ROM(0x53240e20, const uint32_t *, void *)
+#define app_post ROM(0x5325eb24, void, const void *, unsigned, uint32_t, void *)
 #define playback ROM(0x536ba5e8, void *, void)
 #define screen_manager ROM(0x536ba770, void *, void *)
 #define still_process ROM(0x536ba8b0, void *, void *)
@@ -33,7 +34,7 @@
 #define request_index ROM(0x536ebcb4, int, void *, uint32_t)
 #define media_reply ROM(0x53700440, void, void *, unsigned, unsigned)
 
-enum { STARTUP_MARKER = 0xa7, LOOK_UP_CAPTURE = UINT32_MAX - 1 };
+enum { STARTUP_MARKER = 0xa7, LOOK_UP_CAPTURE = UINT32_MAX - 1, EV_CALLBACK = 0x17d };
 _Static_assert(sizeof(Gr135PlaybackMemory) == 32, "single playback image memory");
 
 static uint32_t requested(const Gr135PendingPlayback *play) {
@@ -56,7 +57,9 @@ void gr135_playback_cancel(Gr135PendingPlayback *play) {
     __atomic_store_n(&play->retry, 0, __ATOMIC_RELEASE);
 }
 
-void gr135_playback_button(Gr135PendingPlayback *play, const Gr135ReviewCache *cache) {
+static void on_preview(Gr135PendingPlayback *play, unsigned event, uint32_t generation);
+
+void gr135_playback_button(Gr135PendingPlayback *play, Gr135ReviewCache *cache) {
     gr135_playback_cancel(play);
     uint32_t photo = gr135_review_latest(cache);
     if (!photo)
@@ -76,6 +79,8 @@ void gr135_playback_button(Gr135PendingPlayback *play, const Gr135ReviewCache *c
     if (!++play->generation) ++play->generation;
     __atomic_store_n(&play->photo, photo, __ATOMIC_RELAXED);
     __atomic_store_n(&play->requested, play->generation, __ATOMIC_RELEASE);
+    /* Show the cached frame now when the display accepts it; the UI timer retries otherwise. */
+    on_preview(play, EV_CALLBACK, play->generation);
 }
 
 unsigned gr135_playback_marker(Gr135PendingPlayback *play, const Gr135ReviewCache *cache) {
@@ -113,7 +118,8 @@ static int can_present(const uint8_t *screen) {
     return display_ready(display, display_output(display), screen[0], 3);
 }
 
-static int present(Gr135PendingPlayback *play, Gr135ReviewCache *cache, uint32_t generation, Gr135ReviewSlot *lease) {
+static int present(Gr135PendingPlayback *play, Gr135ReviewCache *cache, uint32_t generation,
+                   Gr135ReviewSlot *lease, int waiting_index) {
     void *screen = screen_manager(playback());
     /* Native submit can wait for direct draw for half a second. Let the existing UI timer retry. */
     if (screen_work_owned(screen) || !can_present(screen))
@@ -135,29 +141,52 @@ static int present(Gr135PendingPlayback *play, Gr135ReviewCache *cache, uint32_t
     unsigned fit = size[0] != GR_REVIEW_WIDTH || size[1] != GR_REVIEW_HEIGHT;
     screen_copy(still_process(playback()), source, target, fit);
     if (can_present(screen) && wanted(play, cache, generation) == lease->shot && lease->shot == gr135_review_latest(cache) &&
+        (waiting_index || lease->shot != __atomic_load_n(&play->written_photo, __ATOMIC_ACQUIRE)) &&
         screen_present(screen, 0, 0, 0))
         return 1;
     if (screen_work_owned(screen)) screen_release_work(screen);
     return 0;
 }
 
-/* Return true only when this photo has a preview and the display could not accept it. */
-static int try_preview(Gr135PendingPlayback *play, Gr135ReviewCache *cache, uint32_t generation, uint32_t photo) {
+static void try_preview(Gr135PendingPlayback *play, Gr135ReviewCache *cache, uint32_t generation, uint32_t photo,
+                        int waiting_index) {
     if (!photo || __atomic_load_n(&play->shown, __ATOMIC_ACQUIRE) == generation)
-        return 0;
+        return;
     Gr135ReviewSlot *lease = gr135_review_take(cache, photo);
     if (!lease)
-        return 0;
-    int displayed = present(play, cache, generation, lease);
-    if (displayed)
+        return;
+    if (present(play, cache, generation, lease, waiting_index))
         __atomic_store_n(&play->shown, generation, __ATOMIC_RELEASE);
     gr135_review_drop(cache, lease);
-    return !displayed;
 }
 
 static int awaiting_file(const Gr135PendingPlayback *play, const Gr135ReviewCache *cache, uint32_t photo) {
     return photo && photo == gr135_review_latest(cache) &&
            photo != __atomic_load_n(&play->written_photo, __ATOMIC_ACQUIRE);
+}
+
+static void on_preview(Gr135PendingPlayback *play, unsigned event, uint32_t generation) {
+    uint32_t photo = wanted(play, play->cache, generation);
+    if (event == EV_CALLBACK && awaiting_file(play, play->cache, photo))
+        try_preview(play, play->cache, generation, photo, 0);
+}
+
+void gr135_playback_init(Gr135PendingPlayback *play, Gr135ReviewCache *cache) {
+    play->vtable = &play->on_preview;
+    play->on_preview = on_preview;
+    play->cache = cache;
+}
+
+/* Only the UI touches the LCD on this path. The encoder never waits for a display slot. */
+void gr135_playback_ready(Gr135PendingPlayback *play, uint32_t shot) {
+    uint32_t generation = requested(play);
+    if (!generation || wanted(play, play->cache, generation) != shot ||
+        __atomic_load_n(&play->shown, __ATOMIC_ACQUIRE) == generation)
+        return;
+    const volatile uint16_t *queue = (const volatile uint16_t *)app_queue(app());
+    /* Leave space for native events. The single-picture timer also retries busy displays. */
+    if (queue && queue[0x18 / 2] + 2 < queue[0x1a / 2])
+        app_post((const void *)queue, EV_CALLBACK, generation, play);
 }
 
 void gr135_playback_initialize(Gr135PendingPlayback *play, Gr135ReviewCache *cache, void *controller,
@@ -191,17 +220,12 @@ void gr135_playback_single(Gr135PendingPlayback *play, Gr135ReviewCache *cache, 
     }
     uint32_t generation = take_command(play, command);
     uint32_t photo = wanted(play, cache, generation);
-    /* A completed write still leaves the album lookup and decode ahead. */
-    int preview_blocked = try_preview(play, cache, generation, photo);
-    if (generation && !wanted(play, cache, generation)) {
+    if (generation && !photo) {
         drop_single(controller, command);
         return;
     }
-    int writing = awaiting_file(play, cache, photo);
-    if (writing || (preview_blocked && play->preview_retry != generation)) {
-        /* Give the LCD one timer tick before starting an already written file. */
-        if (!writing)
-            play->preview_retry = generation;
+    if (awaiting_file(play, cache, photo)) {
+        try_preview(play, cache, generation, photo, 0);
         /* Drop this mailbox descriptor without sending the native failure reply. */
         drop_single(controller, command);
         if (wanted(play, cache, generation))
@@ -330,7 +354,7 @@ int gr135_playback_retry_index(Gr135PendingPlayback *play, Gr135ReviewCache *cac
     if (play->index_retries >= 10) return 0;
     ++play->index_retries;
     play->index_wait = 1;
-    try_preview(play, cache, generation, photo);
+    try_preview(play, cache, generation, photo, 1);
     return 1;
 }
 

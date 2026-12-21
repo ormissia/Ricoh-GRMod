@@ -199,6 +199,7 @@ export const es: Dict = {
   navHdr: 'Mapa de ganancia HDR', hdrSub: 'Escribe un mapa de ganancia HDR en los JPEG para que las luces se vean más brillantes en pantallas HDR', hdrLine: 'Mapa de ganancia HDR  ·  en los JPEG (se activa en Ajustes de toma › HDR)',
   navFilmEdge135: 'Bordes de película', filmEdge135Sub: 'Elige los bordes del firmware y el orden de las películas en la cámara. Los JPEG de toma individual admiten L, M, S, XS y HDR.',
   filmEdgeEdit: 'Elegir bordes', filmEdgeSearch: 'Buscar películas', filmEdgeOrder: 'Orden en la cámara · {n} elegidas', filmEdgeClear: 'Quitar todas', filmEdgeOff: 'Desactivado', filmEdgeGrIncluded: 'Se exportan los {n} estilos GR.', filmEdgeNoMatch: 'No hay coincidencias',
+  filmEdgeClearShared: 'Quitar también en {other}',
   filmEdgePreviewFailed: 'No se pudo cargar la vista previa del borde.',
   navHlg: 'Foto HLG (experimental)', hlgSub: 'Añade un estilo de Control de imagen HLG para guardar JPEG HDR BT.2100 HLG directo de cámara (usa 1 ranura añadida)', hlgLine: 'Foto HLG  ·  añade un estilo HLG para JPEG BT.2100 HLG nativos (usa 1 ranura añadida)', hlgNeedSlot: 'Las {n} ranuras añadidas están ocupadas; libera 1 ranura antes de activar Foto HLG',
   navFlash: 'Mejoras del flash', flashSub: 'Flash directo: cuando el flash dispara con una potencia fija, la cámara fija la exposición a partir de la distancia de enfoque y el número guía del flash que introduzcas.',

@@ -7,7 +7,6 @@ export const BORDER_FORMATS = FILMEDGE_FORMAT_NAMES;
 export type BorderFormat = (typeof BORDER_FORMATS)[number];
 export type FilmFormat = Extract<BorderFormat, '135' | '120'>;
 export const grBorderNames = GR_BORDER_STYLES.map(([en, zh, tw]) => UI_LANG === 'zh' ? zh : UI_LANG === 'zh-TW' ? tw : en);
-export type BorderPreview = { format: FilmFormat; stock: string };
 const stockNames = new Map(FILMEDGE_CATALOG.map(({ id, name }) => [id, name]));
 
 export function savedFilmEdgeStocks(value: unknown): string[] {

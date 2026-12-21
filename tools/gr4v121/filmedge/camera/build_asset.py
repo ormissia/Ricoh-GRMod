@@ -5,6 +5,7 @@
 import argparse
 import base64
 import hashlib
+import json
 import subprocess
 import sys
 import tarfile
@@ -46,9 +47,15 @@ def arm_compiler(zig):
 
 
 def render_flags(ft):
+    geometry = json.loads(OUT.with_name("filmedge-gates.json").read_text())
+    lines = [f"enum {{ GATE_SCALE = {geometry['scale']} }};"]
+    for name in ("eared", "shouldered"):
+        points = ", ".join(f"{{{x}, {y}}}" for x, y in geometry[name])
+        lines.append(f"static const GatePoint {name}[] = {{{points}}};")
+    (ft.parent / "film_gate_geometry.inc").write_text("\n".join(lines) + "\n")
     return [
         "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-ffunction-sections", "-fdata-sections",
-        "-I", HERE, "-I", ft / "include", "-I", ft / "src/smooth",
+        "-I", HERE, "-I", ft.parent, "-I", ft / "include", "-I", ft / "src/smooth",
         "-DFT2_BUILD_LIBRARY", '-DFT_CONFIG_OPTIONS_H="ft-options.h"',
     ]
 

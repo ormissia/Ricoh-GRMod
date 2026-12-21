@@ -9,6 +9,7 @@ import importlib.util
 import json
 import re
 import struct
+import zlib
 from pathlib import Path
 
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R8
@@ -19,10 +20,12 @@ spec = importlib.util.spec_from_file_location(
 )
 hdr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hdr)
-ROOT, MODE = 0x02000200, 0x02000201
+ROOT, MODE, GATE = 0x02000200, 0x02000201, 0x02000202
 STOCK_MENUS = (0x02000210, 0x02000211, 0x02000212)
 MODE_OFF, MODE_ON, MODE_HIDDEN = range(3)
 MODE_TITLES = ["关闭", "开启", "开启但不展示边框"]
+GATE_HELP, GATE_TITLES = "片门（仅胶片边框生效）", ["方角", "带耳", "带肩"]
+GATE_SHIFT = 20
 GAUGES = ("135", "120", "GR")
 GR_NAMES = ["左侧铭牌", "居中铭牌", "白框字标", "底栏字标", "字标与曝光", "曝光叠印", "深灰铜字", "节日叠印"]
 CONTROLLER, WIDGET = 0x70000000, 0x70100000
@@ -141,14 +144,21 @@ class Camera:
         index = e.byte(CONTROLLER + 0x174)
         assert index != 0xee
         self.root = image.movw_movt(*hdr.SUB_SITE) + 0x64 * index
-        e.mu.mem_write(CONTROLLER + 0x1a4, b"\xee")
-        e.call(hdr.LIST_SET_CURRENT, (CONTROLLER, MODE))
-        index = e.byte(CONTROLLER + 0x1a4)
-        assert index != 0xee
-        self.mode_record = image.movw_movt(*hdr.SELECT_SITE) + 0x4c * index
+        count = image.rd(self.root + 6, 1)[0]
+        self.root_ids = [image.u32(self.root + 0x14 + 4*i) for i in range(count)]
+        self.mode_record = self.list_record(MODE)
+        self.gate_record = self.list_record(GATE) if GATE in self.root_ids else None
         self.top_draw = still_rows(image, 1)[ROOT]
         self.k = image.movw_movt(self.top_draw + 4, self.top_draw + 8)
         assert branch(image, self.top_draw + 12) == self.api["fm_top_draw"]
+
+    def list_record(self, cid):
+        e = self.e
+        e.mu.mem_write(CONTROLLER + 0x1a4, b"\xee")
+        e.call(hdr.LIST_SET_CURRENT, (CONTROLLER, cid))
+        index = e.byte(CONTROLLER + 0x1a4)
+        assert index != 0xee
+        return self.image.movw_movt(*hdr.SELECT_SITE) + 0x4c * index
 
     def api_call(self, name):
         return self.e.call(self.api[name], (self.k,))
@@ -243,6 +253,16 @@ class Camera:
         assert self.open(0) == MODE
         self.e.call(self.image.u32(self.mode_record + 0x24), (CONTROLLER, mode))
 
+    def gate(self):
+        current = self.image.u32(self.gate_record + 0x2c)
+        marked = [i for i in range(len(GATE_TITLES)) if self.e.call(current, (CONTROLLER, i))]
+        assert len(marked) == 1
+        return marked[0]
+
+    def select_gate(self, gate):
+        assert self.open(1) == GATE
+        self.e.call(self.image.u32(self.gate_record + 0x24), (CONTROLLER, gate))
+
     def sub_icons(self, format_index):
         title_id = self.draw_sub_row(self.format_row(format_index))
         left_rect, left_icon, left_visible = self.cell(SUB_ROW, 0xf4)
@@ -255,9 +275,7 @@ class Camera:
         return left_icon, right_icon if right_visible else None
 
     def format_row(self, format_index):
-        count = self.image.rd(self.root + 6, 1)[0]
-        ids = [self.image.u32(self.root + 0x14 + 4*i) for i in range(count)]
-        return ids.index(STOCK_MENUS[format_index])
+        return self.root_ids.index(STOCK_MENUS[format_index])
 
     def options(self, format_index, language=1):
         self.open(self.format_row(format_index))
@@ -276,7 +294,7 @@ class Camera:
         checks = [c[2] for c in self.e.calls if c[0] == "check"]
         return [i for i, value in enumerate(checks) if value]
 
-    def open(self, row):
+    def open(self, row, *, disabled=False):
         memory = self.e.mu
         memory.mem_write(CONTROLLER + 0x124, struct.pack("<I", ROOT))
         memory.mem_write(CONTROLLER + 0x170, struct.pack("<I", WIDGET))
@@ -284,6 +302,9 @@ class Camera:
         self.e.calls.clear()
         self.e.call(0x531E40FC, (CONTROLLER,))
         destination = self.image.u32(self.root + 0x14 + 4*row)
+        if disabled:
+            assert not any(call[0] == "navigate" for call in self.e.calls)
+            return None
         assert ("navigate", CONTROLLER, destination, ROOT) in self.e.calls
         if destination in STOCK_MENUS:
             self.enter_picker(destination)
@@ -458,7 +479,7 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
         assert pixels[(40 + 1) * 4:(40 + 2) * 4] == b"\x80\x80\x80\xff"
     choices = adj_choices(banks, roster)
     formats = [f for f, rows in enumerate(choices) if rows]
-    root_titles = ["边框模式", *(GAUGES[f] for f in formats)]
+    root_titles = ["边框模式", *([GATE_HELP] if c.gate_record else []), *(GAUGES[f] for f in formats)]
     mode_titles = ["返回", *MODE_TITLES]
     adj_list = LIST + 0x8000
 
@@ -569,12 +590,32 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
     assert focused() == 0 and adj_current() == [0]
     assert not adj(border, 0x20, len(root_titles))
     assert adj_icon(0) == 329
-    assert [adj_icon(row) for row in range(1, len(root_titles))] == [c.format_icon(f) for f in formats]
+    assert [adj_icon(c.format_row(f)) for f in formats] == [c.format_icon(f) for f in formats]
     before = c.user_settings()
     adj(border, 0x28, 1)  # The native highlight setter does not commit the border.
     check_headings(root_titles)
     covers, back_icon = (image.u32(c.k + offset) for offset in (56, 80))
-    for root_row, f in enumerate(formats, 1):
+    if c.gate_record:
+        gate_icons = [image.u32(c.k + 128 + 4*i) for i in range(len(GATE_TITLES))]
+        default = c.gate()
+        assert adj_icon(1) == gate_icons[default]
+        confirm(1, touch=True)
+        assert focused() == default + 1 and adj_current() == [default + 1]
+        check_headings(["返回", *GATE_TITLES])
+        assert [adj_icon(row) for row in range(4)] == [back_icon, *gate_icons]
+        assert c.gate() == default and c.user_settings() == before
+        confirm(0)
+        assert focused() == 1 and heading() == GATE_HELP and c.gate() == default
+        confirm(1)
+        changed_gate = (default + 1) % len(GATE_TITLES)
+        confirm(changed_gate + 1, closes=True)
+        enter_adj()
+        assert c.gate() == changed_gate and c.mode() == MODE_OFF and c.user_settings() == before
+        assert adj_icon(1) == gate_icons[changed_gate]
+    else:
+        changed_gate = 0
+    for f in formats:
+        root_row = c.format_row(f)
         confirm(root_row, touch=(f == 1))
         assert focused() == 1
         assert adj_current() == ([1] if c.api_call("fm_format") == f else [])
@@ -588,12 +629,17 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
         assert focused() == root_row and heading() == GAUGES[f]
         assert e.byte(adj_list + 0x108) == len(root_titles) and c.user_settings() == before
 
-    gr_row = 1 + formats.index(2)
+    gr_row = c.format_row(2)
     confirm(gr_row)
     confirm(len(GR_NAMES), touch=True, closes=True)
     assert c.api_call("fm_read") == 0 and c.api_call("fm_format") == 2
     enter_adj()
     assert focused() == 0
+    if c.gate_record:
+        assert adj_icon(1) == image.u32(c.k + 140 + changed_gate * 4)
+        for touch in (False, True):
+            confirm(1, touch=touch)
+            assert adj(border, 0x30) == len(root_titles) and c.gate() == changed_gate
     confirm(0, touch=True)
     assert focused() == 1 and adj_current() == [1]
     check_headings(mode_titles)
@@ -626,6 +672,8 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
         c.open(c.format_row(f))
         c.choose(0)
         assert c.mode() == MODE_HIDDEN and c.api_call("fm_read") == choices[f][0] and adj_icon(0) == hidden_icon
+        gate_bits = changed_gate << GATE_SHIFT if f != 2 else 0
+        assert c.api_call("fm_capture_choice") == choices[f][0] | gate_bits
     c.select_mode(MODE_ON)
     assert c.mode() == MODE_ON and c.api_call("fm_read") == 0x101
     enter_adj()
@@ -659,7 +707,7 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
         c.choose(row)
         stock = banks[f][row]
         selected = 2 * (roster.index(stock) + 1) + f
-        assert c.api_call("fm_read") == selected and adj_current() == [1 + formats.index(f)]
+        assert c.api_call("fm_read") == selected and adj_current() == [c.format_row(f)]
         expected.append((f, selected, ratio_row, MODE_ON))
         e.call(0x533F75D8, (model, len(expected)-1))  # Save USER Mode BOX.
     c.open(c.format_row(2))
@@ -681,7 +729,7 @@ def check_user_and_adj(image, banks, roster, manifest, iconbin):
         e.call(0x533F71B8, (model, dial))      # Turn the mode dial.
         f, selected, ratio_row, mode = expected[box]
         assert c.api_call("fm_format") == f and c.api_call("fm_read") == selected
-        expected_row = 1 + formats.index(f) if selected else 0
+        expected_row = c.format_row(f) if selected else 0
         assert adj_current() == [expected_row]
         assert c.mode() == mode
         assert e.call(0x532A0DDC, (USER - 4,)) == 0
@@ -737,6 +785,10 @@ def check_gr_picker(image, iconbin):
 def check_live_preview(image, banks, roster):
     c = Camera(image)
     e = c.e
+    # The simulator's bump allocator never frees old raster bands. Keep its
+    # arena away from the LCD surface and controllers when browsing all stocks.
+    e.heap[0] = 0x71000000
+    e.mu.mem_map(e.heap[0], (sum(map(len, banks)) + 8) * 0x100000)
     live, adj, root, adj_root, surface, settings, model = (0x70700000 + i*0x1000 for i in range(7))
     pixels, stride, height = 0x70800000, 720, 480
     device, video = 0x70a00000, 0x70a02000
@@ -806,10 +858,12 @@ def check_live_preview(image, banks, roster):
     e.mu.mem_write(surface + 8, struct.pack("<I", pixels))
     e.mu.mem_write(surface + 0x18, struct.pack("<2H", stride, height))
 
-    def render(canvas, controller, background=blank):
+    def render(canvas, controller, background=blank, *, cold_film=False):
         e.mu.mem_write(pixels, background)
         e.mu.reg_write(UC_ARM_REG_R8, controller)
-        e.call(draw, (canvas, surface), limit=12_000_000)
+        # The largest vector pages (Acros II, Provia) need up to 32M ARM instructions
+        # on first rasterization. Redrawing cached bands must stay within the normal budget.
+        e.call(draw, (canvas, surface), limit=36_000_000 if cold_film else 12_000_000)
         return bytes(e.mu.mem_read(pixels, len(blank)))
 
     def pixel(data, x, y):
@@ -907,7 +961,7 @@ def check_live_preview(image, banks, roster):
 
     def enter_adj_page(f):
         c.api_call("fm_adj_reset")
-        adj_focus(1 + formats.index(f))
+        adj_focus(c.format_row(f))
         assert e.call(c.api["fm_adj_confirm"], (adj, c.k)) == 1
 
     def enter_mode_page(row):
@@ -960,7 +1014,7 @@ def check_live_preview(image, banks, roster):
             adj_focus(row)
             e.mu.mem_write(device + 0xaa, b"\x01")
             display(adj_update, adj, 0x02000000)
-            preview = render(adj_root, adj)
+            preview = render(adj_root, adj, cold_film=selection < 0x100)
             assert preview != blank, (row, hex(selection), e.calls[-6:])
             assert c.user_settings() == before
             if selection == 0x107:
@@ -996,6 +1050,65 @@ def check_live_preview(image, banks, roster):
     geometry(1152, 480)
     display(shot_update, live, 0x08000000)
     assert hashlib.sha256(render(root, live)).hexdigest() == outputs[-1]
+
+    if c.gate_record:
+        function[0] = native_function
+
+        def enter_gate_page():
+            c.api_call("fm_adj_reset")
+            adj_focus(1)
+            assert e.call(c.api["fm_adj_confirm"], (adj, c.k)) == 1
+
+        # A disabled gate must leave both the GR guide and the current ADJ page intact.
+        c.api_call("fm_adj_reset")
+        adj_focus(1)
+        assert e.call(c.api["fm_adj_confirm"], (adj, c.k)) == 1
+        assert c.api_call("fm_adj_count") == len(c.root_ids)
+        display(adj_update, adj, 0x02000000)
+        assert hashlib.sha256(render(adj_root, adj)).hexdigest() == outputs[-1]
+        for f, bank in enumerate(banks):
+            if not bank:
+                continue
+            enter_adj_page(f)
+            adj_focus(1)
+            assert e.call(c.api["fm_adj_confirm"], (adj, c.k)) == 0
+            c.select_gate(0)
+            display(shot_update, live, 0x08000000)
+            baseline = render(root, live, cold_film=True)
+            assert baseline != blank
+            selected = variants[f][0]
+            settings_before = c.user_settings()
+            enter_gate_page()
+            previews = [baseline]
+            for gate in (1, 2):
+                adj_focus(gate + 1)
+                display(adj_update, adj, 0x02000000)
+                preview = render(adj_root, adj)
+                assert preview != blank and preview not in previews
+                assert c.api_call("fm_capture_choice") == selected
+                previews.append(preview)
+            adj_focus(0)
+            assert e.call(c.api["fm_adj_confirm"], (adj, c.k)) == 1
+            display(adj_update, adj, 0x02000000)
+            assert render(adj_root, adj) == baseline and c.gate() == 0
+            enter_gate_page()
+            adj_focus(3)
+            assert e.call(c.api["fm_adj_confirm"], (adj, c.k)) == 0
+            display(shot_update, live, 0x08000000)
+            assert render(root, live) == previews[2]
+            assert c.api_call("fm_capture_choice") == selected | (2 << GATE_SHIFT)
+            assert c.user_settings() == settings_before
+            e.call(c.api["fm_live_project"], (rect, config))
+            width, height_px, x, y = struct.unpack("<4I", e.mu.mem_read(rect, 16))
+            for gate in (1, 2):
+                c.select_gate(gate)
+                display(shot_update, live, 0x08000000)
+                guide = render(root, live)
+                for py in (y, y + height_px // 2, y + height_px - 1):
+                    for px in (x, x + width // 2, x + width - 1):
+                        e.mu.mem_write(point, struct.pack("<2i", px, py))
+                        accepted = e.call(c.api["fm_live_touch"], (point, config, 1))
+                        assert accepted == (not pixel(guide, px, py)), (f, gate, px, py)
 
     aspect[0] = 1
     geometry(1024, 480, x=40)
@@ -1047,8 +1160,8 @@ def check_live_preview(image, banks, roster):
     for name, input_size, scale, selected in configurations:
         for style in [*gauge_styles, *variants[2]]:
             for orientation in range(4 if style >= 0x101 else 1):
-                e.mu.mem_write(fit_input, struct.pack("<16I", *input_size, *scale,
-                                                     stride, height, style, orientation, *selected, fit_output, 0))
+                e.mu.mem_write(fit_input, struct.pack("<17I", *input_size, *scale,
+                                                     stride, height, style, orientation, *selected, fit_output, 0, 0))
                 assert e.call(fit, (fit_input,)) == 1, (name, style, orientation)
                 out = struct.unpack("<27I", e.mu.mem_read(fit_output, 108))
                 cx, cy, nw, nh = out[1:5]
@@ -1082,6 +1195,77 @@ def check_live_preview(image, banks, roster):
                     if style == 0x102:
                         assert fw >= stride - 4 and ax - fx == fx + fw - ax - aw > 0
 
+    # Feed the previous fit back exactly as reconcile_lcd does on a focus handover.
+    previous = WIDGET + 0x600
+    profiles = {name: (*size, *scale, *aspect) for name, size, scale, aspect in configurations}
+    for af in (name for name in profiles if " AF" in name):
+        normal = af.replace(" AF", "")
+        for style in [*gauge_styles, *variants[2]]:
+            for rotation in range(4 if style >= 0x101 else 1):
+                for gate in range(1 if style >= 0x101 else len(GATE_TITLES)):
+                    initial = None
+                    for name in (normal, af, normal):
+                        p = profiles[name]
+                        args = (*p[:8], stride, height, style, rotation, *p[8:], fit_output,
+                                previous if initial else 0, gate)
+                        e.mu.mem_write(fit_input, struct.pack("<17I", *args))
+                        assert e.call(fit, (fit_input,)) == 1
+                        data = bytes(e.mu.mem_read(fit_output, 108))
+                        area = struct.unpack("<27I", data)[9:17]
+                        if initial is None:
+                            initial = area
+                        assert area == initial, (name, style, rotation, gate, area, initial)
+                        e.mu.mem_write(previous, data)
+
+
+def check_system_gate(image, iconbin):
+    old_record = struct.pack("<4I", 0x314d4546, 0, 88, 31)
+    c = Camera(image, old_record)
+    e = c.e
+    default = image.u32(c.k + 108)
+    assert 0 <= default < len(GATE_TITLES) and c.gate() == default
+    assert hdr.dm.factory_class(image, GATE) == hdr.dm.factory_class(image, hdr.HORIZON)
+    assert hdr.dm.text(image, 19, image.u16(c.gate_record + 4)) == GATE_HELP
+    assert e.call(image.u32(c.gate_record + 0x0c), (CONTROLLER,)) == len(GATE_TITLES)
+    icons = []
+    for gate, title in enumerate(GATE_TITLES):
+        e.calls.clear()
+        e.call(image.u32(c.gate_record + 0x14), (CONTROLLER, WIDGET, gate))
+        [item] = [call for call in e.calls if call[0] == "list-item"]
+        assert item[1] == WIDGET and hdr.dm.text(image, 19, item[3]) == title
+        icons.append(item[2])
+    assert len(set(icons)) == len(GATE_TITLES)
+    if iconbin is not None:
+        tiles = [icon_pixels(image, iconbin, icon) for icon in icons]
+        assert all(size == (40, 40) and pixels[164:168] == b"\x80\x80\x80\xff" for size, pixels in tiles)
+        assert len({bytes(pixels) for _, pixels in tiles}) == len(GATE_TITLES)
+
+    gate = (default + 1) % len(GATE_TITLES)
+    c = Camera(image, old_record)
+    c.read_ready = False
+    before = c.user_settings()
+    c.select_gate(gate)
+    assert c.gate() == gate and c.mode() == MODE_OFF and c.user_settings() == before
+    assert c.api_call("fm_capture_choice") == 0
+    assert hdr.dm.text(image, 19, c.draw_sub_row(1)) == "片门"
+    assert c.cell(SUB_ROW, 0xf0)[1:] == (icons[gate], 1)
+    c.save()
+    assert c.writes == 0
+    c.read_ready = True
+    c.save()
+    assert c.writes == 1 and struct.unpack("<4I", c.saved) == (0x314d4546, gate + 1, 88, 31)
+    restored = Camera(image, c.saved, before)
+    assert restored.gate() == gate
+    restored.e.mu.mem_write(USER + 0x9af, b"\xc1")
+    restored.open(1, disabled=True)
+    restored.draw_sub_row(1)
+    assert restored.cell(SUB_ROW, 0xf0)[1:] == (image.u32(restored.k + 140 + gate * 4), 1)
+    restored.e.call(image.u32(restored.gate_record + 0x24), (CONTROLLER, default))
+    restored.e.mu.mem_write(USER + 0x9af, b"\x00")
+    assert restored.open(1) == GATE and restored.gate() == gate
+    restored.save()
+    assert restored.saved == c.saved
+
 
 def verify(image_path, manifest_path, picks, icon_path=None, swatches=None, shutdown_choice=None):
     manifest = json.loads(manifest_path.read_text())
@@ -1100,8 +1284,10 @@ def verify(image_path, manifest_path, picks, icon_path=None, swatches=None, shut
     e = c.e
     count = image.rd(c.root + 6, 1)[0]
     titles = [hdr.dm.text(image, 19, int.from_bytes(image.rd(c.root + 8 + 2*i, 2), "little")) for i in range(count)]
-    assert titles == ["边框模式", *(GAUGES[f] for f in formats)]
-    assert [image.u32(c.root + 0x14 + 4*i) for i in range(count)] == [MODE, *(STOCK_MENUS[f] for f in formats)]
+    assert titles == ["边框模式", *(["片门"] if film_formats else []), *(GAUGES[f] for f in formats)]
+    assert c.root_ids == [MODE, *([GATE] if film_formats else []), *(STOCK_MENUS[f] for f in formats)]
+    if film_formats:
+        check_system_gate(image, icons)
     assert hdr.dm.factory_class(image, MODE) == hdr.dm.factory_class(image, hdr.HORIZON)
     assert hdr.dm.text(image, 19, image.u16(c.mode_record + 4)) == "边框模式"
     assert e.call(image.u32(c.mode_record + 0x0c), (CONTROLLER,)) == len(MODE_TITLES)
@@ -1131,7 +1317,7 @@ def verify(image_path, manifest_path, picks, icon_path=None, swatches=None, shut
     key_map = branch(image, 0x532568DC, link=True)
     assert branch(image, 0x53257EA8, link=True) == key_map
     screen_id = branch(image, key_map + 4, link=True)
-    for cid in (ROOT, MODE, *STOCK_MENUS):
+    for cid in (ROOT, MODE, GATE, *STOCK_MENUS):
         e.stubs[screen_id] = lambda cid=cid: cid
         expected = END_SCREEN if cid in [STOCK_MENUS[f] for f in formats] else cid
         assert e.call(key_map) == expected
@@ -1144,15 +1330,14 @@ def verify(image_path, manifest_path, picks, icon_path=None, swatches=None, shut
         assert (selected is not None) == (f == c.api_call("fm_format"))
         group_icons[f] = icon
     assert len(set(group_icons.values())) == len(formats)
-    if icons is not None:
+    if icons is not None and film_formats:
+        asset = (HERE.parents[3] / "core/src/fw/gr4v121/aspect/filmedge-covers.ts").read_text()
+        formats_source = re.search(r"const formats: readonly string\[\] = \[(.*?)\];", asset, re.S)[1]
+        format_rgba = [zlib.decompress(base64.b64decode(data)) for data in re.findall(r'"([^"]+)"', formats_source)]
         for format_index in film_formats:
             shape, pixels = icon_pixels(image, icons, group_icons[format_index])
             assert shape == (44, 40)
-            columns = [x for x in range(44) if any(pixels[(y * 44 + x) * 4 + 3] for y in range(40))]
-            assert (columns[0], columns[-1]) == ((6, 33) if format_index == 0 else (9, 30))
-            for y in range(14, 27):
-                start = (y * 44 + 11) * 4
-                assert pixels[start:start + 18 * 4] == b"\xf6\xf5\xf0\xff" * 18
+            assert pixels == format_rgba[format_index]
     e.mu.mem_write(SETTING, b"\xa5")
     samples = {}
     for f in film_formats:
@@ -1240,7 +1425,8 @@ def verify(image_path, manifest_path, picks, icon_path=None, swatches=None, shut
     observed["GR"] = check_gr_picker(image, icons)
     return {
         "firmware_sha256": hashlib.sha256(image.R).hexdigest(),
-        "format_options": titles[1:],
+        "format_options": [GAUGES[f] for f in formats],
+        "film_gate_options": GATE_TITLES if film_formats else [],
         "apply_only_restores_native_view_and_keeps_capture_border": True,
         "stocks_by_format": [len(b) for b in banks],
         "gr_styles": GR_NAMES,

@@ -31,6 +31,8 @@ int gr135_border_layout(Gr135ShotPlan *plan, unsigned selection, Gr135Bytes bank
     if (!source_width || !source_height || source_width > 6192 || source_height > 4128 ||
         source_width % 2)
         return 0;
+    unsigned gate = (selection & GR_FILM_GATE_MASK) >> GR_FILM_GATE_SHIFT;
+    selection &= ~GR_FILM_GATE_MASK;
     plan->orientation = orientation;
     if (selection >= GR_BORDER_SELECTION) {
         unsigned style = selection-GR_BORDER_SELECTION;
@@ -54,6 +56,7 @@ int gr135_border_layout(Gr135ShotPlan *plan, unsigned selection, Gr135Bytes bank
                                  source_width, source_height};
         plan->stock = profile;
         plan->medium = selection & 1;
+        plan->gate = gate <= GR_FILM_GATE_SHOULDERED ? gate : GR_FILM_GATE_SQUARE;
     }
     plan->source_width = (uint16_t)source_width;
     plan->source_height = (uint16_t)source_height;

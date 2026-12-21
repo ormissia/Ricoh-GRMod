@@ -5,6 +5,7 @@
 
 enum { RECORD = 75, MAGIC = 0x314d4546, FORMAT_135 = 0, FORMAT_120 = 1, FORMAT_GR = 2, FORMATS = 3 };
 enum { BORDER_OFF, BORDER_ON, BORDER_ON_HIDDEN, BORDER_MODES };
+enum { FILM_GATES = GR_FILM_GATE_SHOULDERED + 1 };
 typedef struct {
     uint32_t magic;
     uint32_t reserved;
@@ -38,6 +39,7 @@ typedef struct {
     FilmDisplay display;
     unsigned adj_page;
     unsigned adj_focus; /* Row plus one for the next list rebuild. */
+    unsigned gate_override; /* Zero until a gate is confirmed. */
 } FilmRuntime;
 
 typedef struct {
@@ -52,6 +54,9 @@ typedef struct {
     const uint16_t *adj_titles;
     uint32_t back_title, back_icon;
     uint32_t mode_titles[BORDER_MODES], mode_icons[BORDER_MODES];
+    uint32_t default_gate, gate_help_title;
+    uint32_t gate_titles[FILM_GATES], gate_icons[FILM_GATES];
+    uint32_t disabled_gate_icons[FILM_GATES];
 } FilmMenu;
 
 typedef struct {
@@ -63,13 +68,18 @@ typedef struct {
     const volatile uint32_t *look;
     unsigned hlg_style;
     unsigned width, height;
+    unsigned (*gate_inset)(const GrLiveFit *, unsigned);
 } FilmLiveMenu;
 
 _Static_assert(sizeof(CounterRecord) == 16 && __builtin_offsetof(CounterRecord, counters) == 8, "settings layout");
 _Static_assert(__builtin_offsetof(FilmMenu, covers) == 56, "film menu resource pointers");
 _Static_assert(__builtin_offsetof(FilmMenu, adj_titles) == 72, "ADJ border titles");
 _Static_assert(__builtin_offsetof(FilmMenu, mode_titles) == 84, "border mode titles");
+_Static_assert(__builtin_offsetof(FilmMenu, default_gate) == 108, "film gate settings");
 _Static_assert(sizeof(FilmRuntime) <= 0x100, "film settings runtime allocation");
+_Static_assert((GR_FILM_GATE_MASK & (GR_LIVE_SELECTION | (255u << GR_LIVE_ASPECT_SHIFT) |
+                                    (3u << GR_LIVE_ORIENTATION_SHIFT) | GR_LIVE_ADJ)) == 0,
+               "film gate must fit live request flags");
 
 #define NATIVE(address, type) ((type)(uintptr_t)(address))
 #define STORAGE NATIVE(0x53aaab54, void *(*)(void))
@@ -149,9 +159,9 @@ unsigned fm_format(const FilmMenu *m) {
     return choice(m).format;
 }
 
-uint32_t *fm_counters(const FilmMenu *m) {
+static CounterRecord *counter_record(const FilmMenu *m) {
     CounterRecord *saved = __atomic_load_n(&m->runtime->counters, __ATOMIC_ACQUIRE);
-    if (saved) return saved->counters;
+    if (saved) return saved;
     void *ap = store();
     if (!ap) return 0;
     CounterRecord *s = ALLOC(sizeof(*s));
@@ -165,17 +175,56 @@ uint32_t *fm_counters(const FilmMenu *m) {
         if (s->magic != MAGIC) *s = (CounterRecord){.magic = MAGIC};
     }
     if (__atomic_compare_exchange_n(&m->runtime->counters, &saved, s, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
-        return s->counters;
+        return s;
     FREE(s);
-    return saved->counters;
+    return saved;
+}
+
+uint32_t *fm_counters(const FilmMenu *m) {
+    CounterRecord *s = counter_record(m);
+    return s ? s->counters : 0;
+}
+
+static int has_film(const FilmMenu *m) {
+    return m->count[FORMAT_135] || m->count[FORMAT_120];
+}
+
+static unsigned film_gate(const FilmMenu *m) {
+    unsigned encoded = __atomic_load_n(&m->runtime->gate_override, __ATOMIC_ACQUIRE);
+    if (!encoded) {
+        const CounterRecord *s = counter_record(m);
+        encoded = s ? s->reserved : 0;
+    }
+    return encoded && encoded <= FILM_GATES ? encoded - 1 : m->default_gate;
+}
+
+uint32_t fm_capture_choice(const FilmMenu *m) {
+    unsigned value = fm_read(m);
+    if (value && value < GR_BORDER_SELECTION) value |= film_gate(m) << GR_FILM_GATE_SHIFT;
+    return value;
+}
+
+void fm_gate_set(const FilmMenu *m, unsigned gate) {
+    if (gate < FILM_GATES && fm_format(m) != FORMAT_GR)
+        __atomic_store_n(&m->runtime->gate_override, gate + 1, __ATOMIC_RELEASE);
+}
+
+static unsigned gate_icon(const FilmMenu *m) {
+    return (fm_format(m) == FORMAT_GR ? m->disabled_gate_icons : m->gate_icons)[film_gate(m)];
+}
+
+unsigned fm_gate_current(const FilmMenu *m, unsigned gate) {
+    return film_gate(m) == gate;
 }
 
 void fm_save(const FilmMenu *m) {
     CounterRecord *s = __atomic_load_n(&m->runtime->counters, __ATOMIC_ACQUIRE);
+    if (!s && __atomic_load_n(&m->runtime->gate_override, __ATOMIC_ACQUIRE)) s = counter_record(m);
     if (!s) return;
     void *ap = store();
     if (!ap) return;
-    CounterRecord copy = {.magic = MAGIC};
+    unsigned gate = __atomic_load_n(&m->runtime->gate_override, __ATOMIC_ACQUIRE);
+    CounterRecord copy = {.magic = MAGIC, .reserved = gate ? gate : s->reserved};
     for (unsigned i = 0; i < 2; ++i)
         copy.counters[i] = __atomic_load_n(&s->counters[i], __ATOMIC_RELAXED);
     WRITE(ap, RECORD, sizeof(copy), &copy);
@@ -258,9 +307,9 @@ typedef void (*SetRect)(void *, const int *);
 _Static_assert(__builtin_offsetof(FilmRuntime, picker) == 4, "stock controller mode");
 _Static_assert(__builtin_offsetof(PreviewController, list) == 0x168, "End Screen widgets");
 
-enum { ADJ_MODE_PAGE = FORMATS + 1 };
+enum { ADJ_MODE_PAGE = FORMATS + 1, ADJ_GATE_PAGE };
 enum { ADJ_BACK = GR_BORDER_SELECTION + GR_STYLE_MASK + 1, ADJ_MODE, ADJ_MODE_CHOICE,
-       ADJ_FORMAT = ADJ_MODE_CHOICE + BORDER_MODES };
+       ADJ_GATE = ADJ_MODE_CHOICE + BORDER_MODES, ADJ_GATE_CHOICE, ADJ_FORMAT = ADJ_GATE_CHOICE + FILM_GATES };
 
 static unsigned adj_choice(const FilmMenu *m, unsigned row) {
     unsigned page = m->runtime->adj_page;
@@ -268,11 +317,16 @@ static unsigned adj_choice(const FilmMenu *m, unsigned row) {
         if (!row) return ADJ_BACK;
         --row;
         if (page == ADJ_MODE_PAGE) return row < BORDER_MODES ? ADJ_MODE_CHOICE + row : UINT32_MAX;
+        if (page == ADJ_GATE_PAGE) return row < FILM_GATES ? ADJ_GATE_CHOICE + row : UINT32_MAX;
         unsigned format = page - 1;
         return row < m->count[format] ? choice_id(format, m->rows[format][row]) : UINT32_MAX;
     }
     if (!row) return ADJ_MODE;
     --row;
+    if (has_film(m)) {
+        if (!row) return ADJ_GATE;
+        --row;
+    }
     for (unsigned format = 0; format < FORMATS; ++format) {
         if (!m->count[format]) continue;
         if (!row) return ADJ_FORMAT + format;
@@ -284,13 +338,15 @@ static unsigned adj_choice(const FilmMenu *m, unsigned row) {
 unsigned fm_adj_count(const FilmMenu *m) {
     unsigned page = m->runtime->adj_page;
     if (page == ADJ_MODE_PAGE) return 1 + BORDER_MODES;
+    if (page == ADJ_GATE_PAGE) return 1 + FILM_GATES;
     if (page) return 1 + m->count[page - 1];
-    return 1 + !!m->count[FORMAT_135] + !!m->count[FORMAT_120] + !!m->count[FORMAT_GR];
+    return 1 + has_film(m) + !!m->count[FORMAT_135] + !!m->count[FORMAT_120] + !!m->count[FORMAT_GR];
 }
 
 static unsigned adj_default_choice(const FilmMenu *m, FilmChoice c) {
     unsigned page = m->runtime->adj_page;
     if (page == ADJ_MODE_PAGE) return ADJ_MODE_CHOICE + border_mode(c);
+    if (page == ADJ_GATE_PAGE) return ADJ_GATE_CHOICE + film_gate(m);
     if (page) {
         unsigned format = page - 1;
         return choice_id(format, c.last[format]);
@@ -301,7 +357,7 @@ static unsigned adj_default_choice(const FilmMenu *m, FilmChoice c) {
 unsigned fm_adj_current(const FilmMenu *m, unsigned row) {
     FilmChoice c = choice(m);
     unsigned page = m->runtime->adj_page;
-    if (page && page != ADJ_MODE_PAGE && c.format != page - 1) return 0;
+    if (page && page <= FORMATS && c.format != page - 1) return 0;
     return adj_choice(m, row) == adj_default_choice(m, c);
 }
 
@@ -326,6 +382,8 @@ void fm_adj_text(void *controller, unsigned row, const FilmMenu *m) {
     if (value == UINT32_MAX) return;
     unsigned title;
     if (value >= ADJ_FORMAT) title = m->format_title_base + value - ADJ_FORMAT;
+    else if (value >= ADJ_GATE_CHOICE) title = m->gate_titles[value - ADJ_GATE_CHOICE];
+    else if (value == ADJ_GATE) title = m->gate_help_title;
     else if (value >= ADJ_MODE_CHOICE) title = m->mode_titles[value - ADJ_MODE_CHOICE];
     else if (value == ADJ_MODE) title = m->mode_title;
     else if (value == ADJ_BACK) title = m->back_title;
@@ -338,6 +396,8 @@ void fm_adj_draw(void *controller, unsigned row, const FilmMenu *m) {
     if (value == UINT32_MAX) return;
     unsigned icon;
     if (value >= ADJ_FORMAT) icon = format_icon(m, value - ADJ_FORMAT);
+    else if (value >= ADJ_GATE_CHOICE) icon = m->gate_icons[value - ADJ_GATE_CHOICE];
+    else if (value == ADJ_GATE) icon = gate_icon(m);
     else if (value >= ADJ_MODE_CHOICE) icon = m->mode_icons[value - ADJ_MODE_CHOICE];
     else if (value == ADJ_MODE) icon = m->mode_icons[border_mode(choice(m))];
     else if (value == ADJ_BACK) icon = m->back_icon;
@@ -368,19 +428,22 @@ unsigned fm_adj_restore_focus(void *controller, const FilmMenu *m) {
 unsigned fm_adj_confirm(void *controller, const FilmMenu *m) {
     unsigned value = adj_focused(controller, m);
     if (value == UINT32_MAX) return 0;
-    if (value == ADJ_MODE || value >= ADJ_FORMAT) {
-        m->runtime->adj_page = value == ADJ_MODE ? ADJ_MODE_PAGE : value - ADJ_FORMAT + 1;
+    if (value == ADJ_GATE && fm_format(m) == FORMAT_GR) return 1;
+    if (value == ADJ_MODE || value == ADJ_GATE || value >= ADJ_FORMAT) {
+        m->runtime->adj_page = value == ADJ_MODE ? ADJ_MODE_PAGE : value == ADJ_GATE ? ADJ_GATE_PAGE : value - ADJ_FORMAT + 1;
         adj_refresh(controller, adj_row(m, adj_default_choice(m, choice(m))), m);
         return 1;
     }
     if (value == ADJ_BACK) {
         unsigned page = m->runtime->adj_page;
-        unsigned parent = page == ADJ_MODE_PAGE ? ADJ_MODE : ADJ_FORMAT + page - 1;
+        unsigned parent = page == ADJ_MODE_PAGE ? ADJ_MODE : page == ADJ_GATE_PAGE ? ADJ_GATE : ADJ_FORMAT + page - 1;
         m->runtime->adj_page = 0;
         adj_refresh(controller, adj_row(m, parent), m);
         return 1;
     }
-    if (value >= ADJ_MODE_CHOICE)
+    if (value >= ADJ_GATE_CHOICE)
+        fm_gate_set(m, value - ADJ_GATE_CHOICE);
+    else if (value >= ADJ_MODE_CHOICE)
         fm_mode_set(m, value - ADJ_MODE_CHOICE);
     else
         select_stock(choice(m), choice_format(value), choice_stock(value));
@@ -486,7 +549,8 @@ static int reconcile_lcd(uint8_t *device, const FilmLiveMenu *live, uint8_t *pla
                              .orientation = (request >> GR_LIVE_ORIENTATION_SHIFT) & 3,
                              .aspect_width = live->aspects[aspect][0], .aspect_height = live->aspects[aspect][1],
                              .result = &snapshot.fit,
-                             .previous = display->shown.fit.request == request ? &display->shown.fit : 0};
+                             .previous = display->shown.fit.request == request ? &display->shown.fit : 0,
+                             .gate = (request & GR_FILM_GATE_MASK) >> GR_FILM_GATE_SHIFT};
         if (live->fit(&fit)) snapshot.fit.request = request;
     }
     const GrLivePlane *fitted = &snapshot.fit.plane;
@@ -549,22 +613,28 @@ static int live_exposure(FilmRuntime *runtime, const uint8_t *controller) {
 }
 
 void fm_live_update(void *controller, const FilmLiveMenu *live, unsigned adj) {
-    FilmRuntime *runtime = live->menu->runtime;
+    const FilmMenu *m = live->menu;
+    FilmRuntime *runtime = m->runtime;
     FilmLiveView *view = runtime->view + adj;
     uint8_t *c = controller, *root = *(uint8_t **)(c + 0x15c);
     const uint8_t *capture = LIVE_SETTING_ROOT()[1];
     const volatile uint8_t *current = (const volatile uint8_t *)(uintptr_t)0x550832a8;
-    unsigned selection = 0, aspect = 0, orientation = 0;
+    unsigned selection = 0, aspect = 0, orientation = 0, gate = FILM_GATES;
     if (root && capture && live_scene() && !LIVE_IS_MOVIE(capture) && !current[0x46f] && !current[0x47a] &&
         (!live->look || (*live->look & 0x100ffu) != (0x10000u | live->hlg_style))) {
-        FilmChoice selected = choice(live->menu);
+        FilmChoice selected = choice(m);
         if (!selected.apply_only) selection = active_choice(selected);
         if (adj && LIVE_ADJ_FUNCTION(c, c[0x1fc]) == live->adj_function) {
-            unsigned focus = adj_focused(c, live->menu);
+            unsigned focus = adj_focused(c, m);
             if (focus < ADJ_BACK) selection = focus;
-            if (focus >= ADJ_MODE_CHOICE && focus < ADJ_FORMAT) {
+            if (focus >= ADJ_MODE_CHOICE && focus < ADJ_GATE) {
                 unsigned format = chosen_format(selected);
                 selection = focus == ADJ_MODE_CHOICE + BORDER_ON ? choice_id(format, selected.last[format]) : 0;
+            }
+            if (focus >= ADJ_GATE_CHOICE && focus < ADJ_FORMAT &&
+                selected.format < FORMAT_GR && selected.last[selected.format]) {
+                selection = choice_id(selected.format, selected.last[selected.format]);
+                gate = focus - ADJ_GATE_CHOICE;
             }
         }
         if (selection) {
@@ -581,6 +651,8 @@ void fm_live_update(void *controller, const FilmLiveMenu *live, unsigned adj) {
     }
     uint32_t request = selection ? selection | (aspect << GR_LIVE_ASPECT_SHIFT) |
                                      (orientation << GR_LIVE_ORIENTATION_SHIFT) | (adj ? GR_LIVE_ADJ : 0) : 0;
+    if (selection && selection < GR_BORDER_SELECTION)
+        request |= (gate == FILM_GATES ? film_gate(m) : gate) << GR_FILM_GATE_SHIFT;
     __atomic_store_n(&runtime->display.request, request, __ATOMIC_RELEASE);
     unsigned generation = __atomic_load_n(&runtime->display.generation, __ATOMIC_ACQUIRE);
     int layout_changed = !(generation & 1) && generation != view->generation;
@@ -632,6 +704,10 @@ int fm_live_touch(int32_t point[2], const FilmLiveMenu *live, unsigned begin) {
     const GrLiveRect *aperture = &snapshot.fit.aperture, *native = &snapshot.fit.native;
     int x = point[0] - (int)aperture->x, y = point[1] - (int)aperture->y;
     if (begin && ((unsigned)x >= aperture->width || (unsigned)y >= aperture->height)) return 0;
+    if (begin && (snapshot.fit.request & GR_FILM_GATE_MASK)) {
+        unsigned inset = live->gate_inset(&snapshot.fit, y);
+        if (inset && (unsigned)x >= inset && (unsigned)x < aperture->width - inset) return 0;
+    }
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     if ((unsigned)x >= aperture->width) x = aperture->width - 1;
@@ -683,6 +759,7 @@ void fm_live_draw(uint8_t *root, const uint8_t *surface, const void *controller,
     guide.apex[1] = runtime->apex[1];
     guide.apex[2] = runtime->apex[2];
     guide.has_exposure = runtime->has_exposure;
+    guide.gate = (request & GR_FILM_GATE_MASK) >> GR_FILM_GATE_SHIFT;
     live->paint(&guide);
 }
 
@@ -729,6 +806,14 @@ void fm_mode_icon(void *row, const FilmMenu *m) {
 
 void fm_mode_draw(void *item, unsigned mode, const FilmMenu *m) {
     if (mode < BORDER_MODES) ITEM_ICON_TEXT(item, m->mode_icons[mode], m->mode_titles[mode]);
+}
+
+void fm_gate_icon(void *row, const FilmMenu *m) {
+    SUB_ICON(row, gate_icon(m));
+}
+
+void fm_gate_draw(void *item, unsigned gate, const FilmMenu *m) {
+    if (gate < FILM_GATES) ITEM_ICON_TEXT(item, m->gate_icons[gate], m->gate_titles[gate]);
 }
 
 /* The same controller also shows the camera's two End Screen rows and any power-off pictures. */

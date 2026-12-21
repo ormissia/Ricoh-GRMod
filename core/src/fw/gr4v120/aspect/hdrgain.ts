@@ -91,6 +91,7 @@ const OP_COUNT = 2;
 const OP_INFO = 3;
 const OP_LIVE_BORDER = 43;
 const OP_LIVE_FIT = 44;
+const OP_LIVE_GATE_INSET = 50;
 
 function fail(code: string, message: string): never {
   throw new FirmwareError(code, message);
@@ -266,7 +267,7 @@ function hdrModule(filmEdge135: boolean): Uint8Array {
   return raw;
 }
 
-type FilmSettings = { read: number; counters: number };
+type FilmSettings = { captureRead: number; counters: number };
 
 /** Resource banks and native still-capture callbacks in Gr135CaptureContext field order. */
 function filmCaptureContext(patch: Patch, menu: FilmSettings, hdrGainMap: boolean, stocks?: readonly string[], hlgStyle?: number) {
@@ -278,7 +279,7 @@ function filmCaptureContext(patch: Patch, menu: FilmSettings, hdrGainMap: boolea
   const smallFormat = filmEdgeCaptureBank(stocks, false);
   const mediumFormat = filmEdgeCaptureBank(stocks, true);
   const beforeEncoder = [patch.append(smallFormat, 4), smallFormat.length, patch.append(mediumFormat, 4), mediumFormat.length,
-    menu.read, hdrGainMap ? HDR_SWITCH_BYTE : 0, adr(0x550832a8), APP, SPEC_MODEL, MODEL_NUMBER,
+    menu.captureRead, hdrGainMap ? HDR_SWITCH_BYTE : 0, adr(0x550832a8), APP, SPEC_MODEL, MODEL_NUMBER,
     hlgStyle === undefined ? 0 : FRAME_LOOK, hlgStyle ?? 0,
     adr(0x538f6604), adr(0x538f6a28), adr(0x538f666c)];
   // 1.21's EXIF tables for aperture (tenths), shutter (fractions) and ISO.
@@ -424,8 +425,9 @@ export function installHdrGainMap(patch: Patch, diag = false, hlgStyle?: number,
     const capture = patch.append(a => assembleWords(
       `mov r3,r1; mov r2,r0; movw r0,#${lo(ctx)}; movt r0,#${hi(ctx)}; mov r1,#4; b #${mod}`, a), 16);
     const liveEntry = (op: number) => patch.append(a => assembleWords(
-      `mov r2,r0; movw r0,#${lo(ctx)}; movt r0,#${hi(ctx)}; mov r1,#${op}; b #${mod}`, a), 16);
-    return { capture, drawLive: liveEntry(OP_LIVE_BORDER), fitLive: liveEntry(OP_LIVE_FIT) };
+      `mov r3,r1; mov r2,r0; movw r0,#${lo(ctx)}; movt r0,#${hi(ctx)}; mov r1,#${op}; b #${mod}`, a), 16);
+    return { capture, drawLive: liveEntry(OP_LIVE_BORDER), fitLive: liveEntry(OP_LIVE_FIT),
+      gateInset: liveEntry(OP_LIVE_GATE_INSET) };
   }
 }
 

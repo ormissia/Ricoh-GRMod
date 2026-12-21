@@ -14,6 +14,7 @@ from elftools.elf.elffile import ELFFile
 HERE = Path(__file__).resolve().parent
 EXPORTS = (
     "fm_read",
+    "fm_capture_choice",
     "fm_counters",
     "fm_format",
     "fm_save",
@@ -21,6 +22,10 @@ EXPORTS = (
     "fm_mode_current",
     "fm_mode_draw",
     "fm_mode_icon",
+    "fm_gate_set",
+    "fm_gate_current",
+    "fm_gate_draw",
+    "fm_gate_icon",
     "fm_top_draw",
     "fm_sub_draw",
     "fm_adj_count",

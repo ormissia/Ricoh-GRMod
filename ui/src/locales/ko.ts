@@ -199,6 +199,7 @@ export const ko: Dict = {
   navHdr: 'HDR 게인 맵', hdrSub: 'JPEG에 HDR 게인 맵을 기록해 HDR 지원 화면에서 하이라이트를 더 밝게 표시합니다', hdrLine: 'HDR 게인 맵  ·  JPEG에 게인 맵 포함([촬영 설정] › [HDR]로 켜고 끔)',
   navFilmEdge135: '필름 테두리', filmEdge135Sub: '펌웨어에 추가할 테두리와 카메라의 필름 표시 순서를 선택합니다. 단일 촬영 JPEG는 L, M, S, XS 및 HDR을 지원합니다.',
   filmEdgeEdit: '테두리 선택', filmEdgeSearch: '필름 검색', filmEdgeOrder: '카메라 순서 · {n}개 선택', filmEdgeClear: '전체 해제', filmEdgeOff: '끄기', filmEdgeGrIncluded: '모든 GR 스타일 {n}종을 내보냅니다.', filmEdgeNoMatch: '일치하는 필름이 없습니다',
+  filmEdgeClearShared: '{other} 동일 필름도 해제',
   filmEdgePreviewFailed: '필름 테두리 미리보기를 불러올 수 없습니다.',
   navHlg: 'HLG 사진(실험적)', hlgSub: 'HLG 화상 컨트롤 스타일을 추가해 카메라에서 바로 BT.2100 HLG HDR JPEG를 기록합니다(추가 슬롯 1개 사용)', hlgLine: 'HLG 사진  ·  HLG 스타일 추가로 네이티브 BT.2100 HLG JPEG 기록(추가 슬롯 1개 사용)', hlgNeedSlot: '추가 슬롯 {n}개가 모두 사용 중입니다. HLG 사진을 켜려면 슬롯 1개를 비워 주세요',
   navFlash: '플래시 기능 강화', flashSub: '다이렉트 플래시: 플래시를 일정한 출력으로 발광시키고, 카메라는 초점 거리와 입력한 가이드 번호로 노출을 정합니다.',

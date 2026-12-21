@@ -54,7 +54,7 @@ typedef struct {
     const Gr135JpegOutput *reserved_aux;
     FilmRect photo, artwork;
     GrBorderExposure exposure;
-    uint8_t medium, frame, gr_style, orientation;
+    uint8_t medium, frame, gr_style, orientation, gate;
 } Gr135ShotPlan;
 
 typedef struct {

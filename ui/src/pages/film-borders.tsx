@@ -1,18 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { grBorderRgba } from '@grmod/core/src/fw/gr4v121/aspect/gr-border-images';
 import { GR_BORDER_ICONS } from '@grmod/core/src/fw/gr4v121/aspect/gr-border-previews';
 import { Ico } from '../components';
-import { engine } from '../engine';
-import { BORDER_FORMATS, FILMEDGE_CATALOG, filmEdgeStockName, grBorderNames, type BorderFormat, type BorderPreview, type FilmFormat } from '../film-edge';
+import defaultPhotoUrl from '../assets/preview.jpg';
+import { BORDER_FORMATS, FILMEDGE_CATALOG, filmEdgeStockName, grBorderNames, type BorderFormat, type FilmFormat } from '../film-edge';
 import { t } from '../i18n';
-import { rgbaToCanvas } from '../pixels';
-import { setFilmEdge135, useStore } from '../store';
+import { defaultCrop, rgbaToCanvas } from '../pixels';
+import { previewPhoto, setFilmEdge135, useStore } from '../store';
 import { MenuOrderList } from './menu-order';
 
 const covers = import.meta.glob<string>('../assets/film-covers/{*,camera/*}.jpg', { eager: true, import: 'default' });
-const grPreviews = import.meta.glob<string>('../assets/gr-border-previews/*.jpg', { eager: true, import: 'default' });
+const borderLayers = {
+  '135': () => import('../assets/border-layers/135'),
+  '120': () => import('../assets/border-layers/120'),
+  GR: () => import('../assets/border-layers/GR'),
+};
 const sharedCovers: Partial<Record<string, string>> = {
   kodak_ektachrome_e100_2: 'kodak_ektachrome_100',
   kodak_portra_800_push1: 'kodak_portra_800',
@@ -36,29 +40,51 @@ function GrBorderLogo({ style }: { style: number }) {
   return <canvas className="gr-border-logo" ref={canvas} width={40} height={40} aria-hidden />;
 }
 
-function BorderSample({ title, selection }: { title: string; selection: BorderPreview }) {
+function BorderSample({ title, format, id }: { title: string; format: BorderFormat; id: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [failed, setFailed] = useState(false);
+  useStore((s) => s.photoRev);
+  const image = previewPhoto();
+  const photo = useMemo(() => {
+    if (!image) {
+      const fallback = new Image();
+      fallback.src = defaultPhotoUrl;
+      return fallback;
+    }
+    const source = document.createElement('canvas');
+    source.width = image.width;
+    source.height = image.height;
+    source.getContext('2d')!.putImageData(image, 0, 0);
+    return source;
+  }, [image]);
+
   useEffect(() => {
     let current = true;
-    engine.filmEdgePreview(selection).then(({ width, height, rgba }) => {
-      if (current && canvas.current) rgbaToCanvas(canvas.current, rgba, width, height);
-    }).catch(() => { if (current) setFailed(true); });
+    async function paint() {
+      const { width, height, layers } = await borderLayers[format]();
+      if (!current) return;
+      const [x, y, url] = layers[id];
+      const layer = new Image();
+      layer.src = url;
+      await Promise.all([layer.decode(), photo instanceof HTMLImageElement && photo.decode()]);
+      const target = canvas.current;
+      if (!current || !target) return;
+      target.width = layer.naturalWidth;
+      target.height = layer.naturalHeight;
+      const ctx = target.getContext('2d')!;
+      const crop = defaultCrop(photo.width, photo.height);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(photo, crop.x, crop.y, crop.w, crop.h, x, y, width, height);
+      ctx.drawImage(layer, 0, 0);
+    }
+    setFailed(false);
+    paint().catch(() => { if (current) setFailed(true); });
     return () => { current = false; };
-  }, []); // The caller keys the sample by its stock inside the selected format.
-  return <figure className="film-border-sample" data-format={selection.format}>
-    <figcaption>{title}</figcaption>
+  }, [format, id, photo]);
+  return <figure className={`film-border-sample${format === 'GR' ? ' gr-border-sample' : ''}`} data-format={format}>
+    {format !== 'GR' && <figcaption>{title}</figcaption>}
     {failed ? <p role="status" className="small muted">{t('filmEdgePreviewFailed')}</p> :
       <canvas ref={canvas} role="img" aria-label={`${title} · ${t('preview')}`} />}
-  </figure>;
-}
-
-function GrBorderSample({ style }: { style: number }) {
-  const [failed, setFailed] = useState(false);
-  return <figure className="film-border-sample gr-border-sample" data-format="GR">
-    {failed ? <p role="status" className="small muted">{t('filmEdgePreviewFailed')}</p> :
-      <img src={grPreviews[`../assets/gr-border-previews/${style}.jpg`]} alt={`${grBorderNames[style - 1]} · ${t('preview')}`}
-        width={1440} height={960} decoding="async" draggable={false} onError={() => setFailed(true)} />}
   </figure>;
 }
 
@@ -93,7 +119,7 @@ function GrBorders({ style, select, order, onChange }: {
             </label>,
           }))} />
       </fieldset>
-      <GrBorderSample key={style} style={style} />
+      <BorderSample title={grBorderNames[style - 1]} format="GR" id={String(style)} />
     </div>
     <p className="small muted gr-border-note">{t('filmEdgeGrIncluded', { n: order.length })}</p>
   </>;
@@ -111,6 +137,8 @@ function FilmStocks({ format, ids, onChange }: { format: FilmFormat; ids: string
   const visible = ordered.includes(inspected) || stocks.some(({ id }) => id === inspected);
   const preview = visible ? inspected : (!term && ordered.length ? ordered[0] : stocks[0]?.id);
   const order = t('filmEdgeOrder', { n: ordered.length });
+  const clearLabel = film120.some(({ id }) => selected.has(id))
+    ? t('filmEdgeClearShared', { other: format === '135' ? '120' : '135' }) : t('filmEdgeClear');
   const toggle = (id: string): void => onChange(selected.has(id) ? ids.filter((s) => s !== id) : [...ids, id]);
   const move = (id: string, to: number): void => {
     const next = movedOrder(ordered, id, to);
@@ -143,7 +171,7 @@ function FilmStocks({ format, ids, onChange }: { format: FilmFormat; ids: string
         <div className="film-stock-tools">
           <b aria-live="polite">{order}</b>
           <button type="button" className="btn small" disabled={!ordered.length}
-            onClick={() => onChange(ids.filter((id) => !available.has(id)))}>{t('filmEdgeClear')}</button>
+            onClick={() => onChange(ids.filter((id) => !available.has(id)))}>{clearLabel}</button>
         </div>
         <MenuOrderList label={order} className="film-stock-order" activeId={preview} onInspect={setInspected} moveTo={move}
           items={ordered.map((id, index) => {
@@ -161,7 +189,8 @@ function FilmStocks({ format, ids, onChange }: { format: FilmFormat; ids: string
           })} />
       </section>
     </div>
-    <div className="film-stock-preview-space">{preview && <BorderSample key={preview} title={filmEdgeStockName(preview)} selection={{ format, stock: preview }} />}</div>
+    <div className="film-stock-preview-space">{preview && <BorderSample title={filmEdgeStockName(preview)}
+      format={format} id={preview} />}</div>
   </>;
 }
 

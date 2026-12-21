@@ -1,9 +1,6 @@
 /// <reference lib="webworker" />
 import { Engine, encodeShutdownPicture } from '@grmod/core';
 import type { BuildOptions, CameraModel, RatioSpec, SlotRequest, SoftFocusRequest } from '@grmod/core';
-import { FILM_PREVIEW_WIDTH, FILM_PREVIEW_HEIGHT, filmEdgePreviewIndex, filmEdgePreviewRgba } from '@grmod/core/src/fw/gr4v121/aspect/filmedge-previews';
-import { filmEdgeChoices } from '@grmod/core/src/fw/gr4v121/aspect/filmedge-selection';
-import type { BorderPreview } from './film-edge';
 
 let engine: Engine | null = null;
 type Req =
@@ -13,7 +10,6 @@ type Req =
   | { id: number; type: 'ratio'; ratio: string; others: string[] }
   | { id: number; type: 'encode'; rgb: ArrayBuffer; model: CameraModel }
   | { id: number; type: 'menuPicture'; rgb: ArrayBuffer }
-  | { id: number; type: 'filmEdgePreview'; selection: BorderPreview }
   | { id: number; type: 'script'; model: CameraModel; count: number }
   | { id: number; type: 'inspect'; raw: ArrayBuffer }
   | { id: number; type: 'reset' }
@@ -48,16 +44,6 @@ ctx.onmessage = async (ev: MessageEvent<Req>) => {
       case 'menuPicture': {
         const r = engine ? engine.encodeMenuPicture(new Uint8Array(m.rgb), progress) : encodeShutdownPicture(new Uint8Array(m.rgb), progress);
         ctx.postMessage({ id: m.id, ok: true, result: r }, [r.buffer as ArrayBuffer]);
-        break;
-      }
-      case 'filmEdgePreview': {
-        const { selection } = m;
-        const result = {
-          width: FILM_PREVIEW_WIDTH,
-          height: FILM_PREVIEW_HEIGHT,
-          rgba: filmEdgePreviewRgba(filmEdgePreviewIndex(filmEdgeChoices([selection.stock])[0], selection.format === '120')),
-        };
-        ctx.postMessage({ id: m.id, ok: true, result }, [result.rgba.buffer as ArrayBuffer]);
         break;
       }
       case 'ratio': ctx.postMessage({ id: m.id, ok: true, result: need().previewRatio(m.ratio, m.others) }); break;

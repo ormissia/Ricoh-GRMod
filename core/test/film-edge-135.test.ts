@@ -105,7 +105,10 @@ it('shows the cover for the selected gauge in the camera picker', () => {
   expect(filmEdgeCoverRgba(filmEdgeCoverIndex(portra, true), true)).toHaveLength(FILM_ROW_ICON_SIZE ** 2 * 4);
 });
 
-it.each([[false, 6, 33], [true, 9, 30]] as const)('shares the unnumbered format icon with missing covers (120 = %s)', (medium, left, right) => {
+it.each([
+  [false, 8, 31, [12, 17, 27, 25]],
+  [true, 10, 29, [14, 12, 21, 27]],
+] as const)('shares the unnumbered format icon with missing covers (120 = %s)', (medium, left, right, [x0, y0, x1, y1]) => {
   const icon = filmEdgeFormatRgba(medium);
   const rowCover = filmEdgeCoverRgba(filmEdgeCoverIndex(0, medium), true);
   const stride = FILM_FORMAT_ICON_WIDTH * 4, rowStride = FILM_ROW_ICON_SIZE * 4;
@@ -115,9 +118,11 @@ it.each([[false, 6, 33], [true, 9, 30]] as const)('shares the unnumbered format 
   for (let y = 0; y < FILM_ROW_ICON_SIZE; y++) {
     expect(icon.subarray(y * stride, y * stride + rowStride)).toEqual(rowCover.subarray(y * rowStride, (y + 1) * rowStride));
     for (let x = 0; x < FILM_FORMAT_ICON_WIDTH; x++) {
-      const index = y * stride + x * 4;
-      if (icon[index + 3]) columns.add(x);
-      if (y >= 14 && y <= 26 && x >= 11 && x <= 28) expect(pixels.getUint32(index)).toBe(0xf6f5f0ff);
+      const pixel = pixels.getUint32(y * stride + x * 4);
+      if (x === 0 || x >= 39 || y === 0 || y === 39) expect(pixel & 255).toBe(0);
+      else if (x === 1 || x === 38 || y === 1 || y === 38) expect(pixel).toBe(0x808080ff);
+      else if (pixel !== 0x353536ff) columns.add(x);
+      if (x >= x0 && x <= x1 && y >= y0 && y <= y1) expect(pixel).toBe(0xffffffff);
     }
   }
   expect([Math.min(...columns), Math.max(...columns)]).toEqual([left, right]);

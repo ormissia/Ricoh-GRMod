@@ -1,6 +1,43 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "frame422.h"
+#include "../film_gate.h"
 #include <string.h>
+
+typedef struct { unsigned x, y; } GatePoint;
+#include "film_gate_geometry.inc"
+
+unsigned gr_film_gate_inset(unsigned gate, unsigned width, unsigned height, unsigned row) {
+    if (gate == GR_FILM_GATE_SQUARE || width < 6 || height < 2 || row >= height)
+        return 0;
+    const GatePoint *points;
+    unsigned count;
+    if (gate == GR_FILM_GATE_EARED) {
+        points = eared;
+        count = sizeof(eared) / sizeof(*eared);
+        if (row > height - 1 - row) row = height - 1 - row;
+    } else if (gate == GR_FILM_GATE_SHOULDERED) {
+        points = shouldered;
+        count = sizeof(shouldered) / sizeof(*shouldered);
+    } else {
+        return 0;
+    }
+    unsigned short_edge = width < height ? width : height;
+    unsigned center = (2 * row + 1) * GATE_SCALE, scale = 2 * short_edge;
+    unsigned max_depth = points[count - 1].y;
+    if (row && center >= scale * max_depth) return 0;
+    unsigned depth = center / scale, half_depth = max_depth / 2;
+    if (!row && depth > half_depth) depth = half_depth;
+    for (unsigned i = 1; i < count; ++i) {
+        GatePoint to = points[i];
+        if (depth >= to.y) continue;
+        GatePoint from = points[i - 1];
+        unsigned x = from.x + (to.x - from.x) * (depth - from.y) / (to.y - from.y);
+        unsigned inset = 2 * ((x * short_edge + GATE_SCALE) / (2 * GATE_SCALE));
+        if (inset < 2) inset = 2;
+        return 2 * inset < width ? inset : 0;
+    }
+    return 0;
+}
 
 static int valid_frame(const GrFrame422 *frame) {
     if (!frame || !frame->y || !frame->cbcr || !frame->width || (frame->width & 1) || !frame->height ||
@@ -75,7 +112,7 @@ static void side_pixels(uint8_t *y, uint8_t *cbcr, unsigned from, unsigned to, u
     }
 }
 
-int gr135_frame422(Film135 *film, const GrFrame422 *src, GrFrame422 *dst) {
+int gr135_frame422(Film135 *film, const GrFrame422 *src, GrFrame422 *dst, unsigned gate) {
     if (!film || !film->rgb || !valid_frame(src) || !valid_frame(dst) ||
         src->width != (unsigned)film->source_width || src->height != (unsigned)film->source_height ||
         dst->width != (unsigned)film->width || dst->height != (unsigned)film->height ||
@@ -91,10 +128,20 @@ int gr135_frame422(Film135 *film, const GrFrame422 *src, GrFrame422 *dst) {
         for (unsigned row = start; row < end; ++row) {
             uint8_t *y = dst->y + (size_t)row * dst->stride, *c = dst->cbcr + (size_t)row * dst->stride;
             if (row >= top && row < bottom) {
-                size_t offset = (size_t)(row - top) * src->stride;
+                unsigned photo_row = row - top;
+                size_t offset = (size_t)photo_row * src->stride;
                 side_pixels(y, c, 0, left, row);
-                memcpy(y + left, src->y + offset, src->width);
-                memcpy(c + left, src->cbcr + offset, src->width);
+                unsigned inset = gr_film_gate_inset(gate, src->width, src->height, photo_row);
+                if (inset) {
+                    memcpy(y + left, src->y + offset, inset);
+                    memcpy(c + left, src->cbcr + offset, inset);
+                    side_pixels(y, c, left + inset, right - inset, row);
+                    memcpy(y + right - inset, src->y + offset + src->width - inset, inset);
+                    memcpy(c + right - inset, src->cbcr + offset + src->width - inset, inset);
+                } else {
+                    memcpy(y + left, src->y + offset, src->width);
+                    memcpy(c + left, src->cbcr + offset, src->width);
+                }
                 side_pixels(y, c, right, dst->width, row);
             } else {
                 const uint8_t *rgb = film->rgb + 3 * (size_t)(row - start) * dst->width;
@@ -171,8 +218,8 @@ int gr422_resize(const GrFrame422 *src, GrFrame422 *dst) {
     return 1;
 }
 
-int gr135_preview422(const GrFrame422 *src, GrFrame422 *dst, FilmRect *active) {
-    if (!active || !resize_views(src, dst)) return 0;
+static int preview_area(const GrFrame422 *src, const GrFrame422 *dst, FilmRect *active) {
+    if (!resize_views(src, dst)) return 0;
     unsigned w = dst->width, h = dst->height;
     if ((uint64_t)w * src->height > (uint64_t)h * src->width)
         w = ((uint64_t)h * src->width + src->height / 2) / src->height;
@@ -181,6 +228,13 @@ int gr135_preview422(const GrFrame422 *src, GrFrame422 *dst, FilmRect *active) {
     if (!w || !h) return 0;
     unsigned left = (dst->width - w) / 2, top = (dst->height - h) / 2;
     *active = (FilmRect){(int)left, (int)top, (int)w, (int)h};
-    resample422(src, dst, left, top, w, h);
+    return 1;
+}
+
+/* Both native buffers must be usable before overwriting either one. */
+int gr135_previews422(const GrFrame422 *src, GrFrame422 dst[2], FilmRect active[2]) {
+    if (!preview_area(src, dst, active) || !preview_area(src, dst + 1, active + 1)) return 0;
+    for (unsigned i = 0; i < 2; ++i)
+        resample422(src, dst + i, active[i].x, active[i].y, active[i].width, active[i].height);
     return 1;
 }

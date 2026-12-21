@@ -199,6 +199,7 @@ export const de: Dict = {
   navHdr: 'HDR-Gain-Map', hdrSub: 'Schreibt eine HDR-Gain-Map in die JPEGs, damit Lichter auf HDR-Displays heller erscheinen', hdrLine: 'HDR-Gain-Map  ·  in den JPEGs (geschaltet unter Aufnahmeeinstellungen › HDR)',
   navFilmEdge135: 'Filmränder', filmEdge135Sub: 'Wähle die Ränder für die Firmware und die Reihenfolge der Filme in der Kamera. Einzelbild-JPEGs unterstützen L, M, S, XS und HDR.',
   filmEdgeEdit: 'Ränder auswählen', filmEdgeSearch: 'Filme suchen', filmEdgeOrder: 'Kamerareihenfolge · {n} gewählt', filmEdgeClear: 'Alle abwählen', filmEdgeOff: 'Aus', filmEdgeGrIncluded: 'Der Export enthält alle {n} GR-Stile.', filmEdgeNoMatch: 'Kein passender Film',
+  filmEdgeClearShared: 'Auch in {other} abwählen',
   filmEdgePreviewFailed: 'Die Filmrandvorschau konnte nicht geladen werden.',
   navHlg: 'HLG-Foto (experimentell)', hlgSub: 'Fügt einen HLG-Bildsteuerungs-Look hinzu und speichert BT.2100-HLG-HDR-JPEGs direkt aus der Kamera (belegt 1 zusätzlichen Platz)', hlgLine: 'HLG-Foto  ·  fügt einen HLG-Look für native BT.2100-HLG-JPEGs hinzu (belegt 1 zusätzlichen Platz)', hlgNeedSlot: 'Alle {n} zusätzlichen Plätze sind belegt; gib vor dem Aktivieren von HLG-Foto 1 Platz frei',
   navFlash: 'Blitz-Erweiterungen', flashSub: 'Direktblitz: Feuert der Blitz mit fester Leistung, stellt die Kamera die Belichtung aus der Fokusentfernung und der eingegebenen Leitzahl des Blitzes ein.',

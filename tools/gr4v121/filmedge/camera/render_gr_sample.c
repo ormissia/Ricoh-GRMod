@@ -3,6 +3,7 @@
 #include "gr_border.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static uint8_t byte(int value) { return value < 0 ? 0 : value > 255 ? 255 : value; }
 
@@ -30,15 +31,25 @@ static void write_picture(const GrFrame422 *dst) {
 
 int main(int argc, char **argv) {
     if (argc != 5) return 1;
-    unsigned style = atoi(argv[1]), width = atoi(argv[2]), height = atoi(argv[3]), orientation = atoi(argv[4]);
+    int layer = !strcmp(argv[4], "--layer");
+    unsigned style = atoi(argv[1]), width = atoi(argv[2]), height = atoi(argv[3]), orientation = layer ? 0 : atoi(argv[4]);
     GrBorderLayout layout;
     if (!gr_border_layout(style, orientation, width, height, &layout)) return 1;
     size_t n = (size_t)width*height, m = (size_t)layout.width*layout.height;
+    const GrBorderExposure exposure = {28,1,400,200};
+    if (layer) {
+        uint32_t *pixels = calloc(m, sizeof(*pixels));
+        if (!pixels) return 1;
+        gr_border_osd(style, &layout, &exposure, pixels, layout.width);
+        printf("%u %u %d %d\n", layout.width, layout.height, layout.photo.x, layout.photo.y);
+        int ok = fwrite(pixels, 4, m, stdout) == m;
+        free(pixels);
+        return !ok;
+    }
     uint8_t *input = malloc(2*n), *output = malloc(2*m);
     if (!input || !output) return 1;
     GrFrame422 src = {input,input+n,n,n,width,height,width};
     GrFrame422 dst = {output,output+m,m,m,layout.width,layout.height,layout.width};
-    const GrBorderExposure exposure = {28,1,400,200};
     int ok = read_picture(&src) && gr_border_draw(style,&layout,&exposure,&src,&dst);
     if (ok) write_picture(&dst);
     free(input);

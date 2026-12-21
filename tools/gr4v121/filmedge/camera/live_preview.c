@@ -13,19 +13,17 @@ static unsigned minimum(unsigned a, unsigned b) {
 
 typedef struct { unsigned num, den, pixels; } LcdScale;
 typedef struct { unsigned start, end; } LcdSpan;
+typedef struct { LcdScale scale; LcdSpan span; } LcdAxis;
 
-/* The LCD scaler has five bits for each factor. Count only complete output pairs. */
-static LcdScale lcd_scale(unsigned target, unsigned source) {
+/* Largest even output at or below the limit with five-bit LCD factors. */
+static LcdScale lcd_scale(unsigned limit, unsigned source) {
     LcdScale best = {0};
-    unsigned error = UINT32_MAX;
     for (unsigned den = 1; den <= 31; ++den) {
-        unsigned num = minimum(rounded(target, den, source), 31);
-        if (!num) continue;
+        unsigned num = minimum(((limit + 2) * den - 1) / source, 31);
         unsigned pixels = (source * num / den) & ~1u;
-        unsigned delta = target > pixels ? target - pixels : pixels - target;
-        if (delta < error) {
+        if (pixels > best.pixels) {
             best = (LcdScale){num, den, pixels};
-            error = delta;
+            if (pixels == limit) break;
         }
     }
     return best;
@@ -39,8 +37,30 @@ static LcdSpan lcd_crop(unsigned offset, unsigned length, unsigned native, unsig
     return (LcdSpan){2 * ((first * scale.num + scale.den - 1) / scale.den), 2 * (last * scale.num / scale.den)};
 }
 
+/* Normal and AF rasters use different scaler steps. Intersect their available
+   output sizes, then keep only the crop covered by both sensor grids. */
+static LcdAxis fit_axis(unsigned limit, unsigned source, unsigned peer, unsigned native,
+                        unsigned offset, unsigned length) {
+    LcdScale a = lcd_scale(limit, source);
+    LcdScale b = a;
+    if (source != peer && peer) {
+        b = lcd_scale(a.pixels, peer);
+        while (a.pixels != b.pixels) {
+            a = lcd_scale(b.pixels, source);
+            b = lcd_scale(a.pixels, peer);
+        }
+    }
+    LcdSpan span = lcd_crop(offset, length, native, source, a);
+    if (source != peer && peer && length != native) {
+        LcdSpan other = lcd_crop(offset, length, native, peer, b);
+        if (other.start > span.start) span.start = other.start;
+        span.end = minimum(span.end, other.end);
+    }
+    return (LcdAxis){a, span};
+}
+
 static int layout(Gr135ShotPlan *result, const GrLiveRequest *r, Gr135Bytes stock, unsigned w, unsigned h) {
-    return gr135_border_layout(result, r->selection, stock, w, h, r->orientation);
+    return gr135_border_layout(result, r->selection | (r->gate << GR_FILM_GATE_SHIFT), stock, w, h, r->orientation);
 }
 
 /* Center where possible while keeping the part of the plane hidden by the matte on-screen. */
@@ -54,12 +74,10 @@ static int frame_origin(int screen, int frame, int plane, int shift, int *at) {
     return 1;
 }
 
-static int place_frame(const GrLiveRequest *r, Gr135Bytes stock, const GrLivePlane *source, GrLiveRect native, GrLiveRect crop,
-                       LcdScale h, LcdScale v) {
-    if (!h.pixels || !v.pixels)
-        return 0;
-    LcdSpan columns = lcd_crop(crop.x - native.x, crop.width, native.width, source->source_width, h);
-    LcdSpan rows = lcd_crop(crop.y - native.y, crop.height, native.height, source->source_height, v);
+static int place_frame(const GrLiveRequest *r, Gr135Bytes stock, const GrLivePlane *source, GrLiveRect crop,
+                       LcdAxis x, LcdAxis y) {
+    LcdScale h = x.scale, v = y.scale;
+    LcdSpan columns = x.span, rows = y.span;
     if (columns.end <= columns.start || rows.end <= rows.start)
         return 0;
     unsigned w = columns.end - columns.start, t = rows.end - rows.start;
@@ -102,6 +120,18 @@ int gr135_fit_live(const GrLiveRequest *r, Gr135Bytes stock) {
                                           rounded(plane.source_height, plane.vertical_num, plane.vertical_den)};
     if (!native.width || !native.height || !r->aspect_width || !r->aspect_height)
         return 0;
+    /* The normal and AF pipelines project through 5/8 vs 5/7 horizontally
+       and 1/1 vs 15/14 vertically. A partial last line rounds inward on AF. */
+    unsigned other_w = plane.source_width, other_h = plane.source_height;
+    if (plane.horizontal_num == 5 && (plane.horizontal_den == 7 || plane.horizontal_den == 8))
+        other_w = rounded(native.width, 15 - plane.horizontal_den, 5) & ~1u;
+    if (plane.vertical_num == 15 && plane.vertical_den == 14) {
+        native.height = (native.height + 1) & ~1u;
+        other_h = native.height;
+    } else if (plane.vertical_num == plane.vertical_den) {
+        other_h = (native.height * 14 / 15) & ~1u;
+    }
+
     /* The LCD can still supply the full video plane while the ratio picker shades the crop. */
     GrLiveRect crop = native;
     if (native.width * r->aspect_height > native.height * r->aspect_width) {
@@ -111,32 +141,36 @@ int gr135_fit_live(const GrLiveRequest *r, Gr135Bytes stock) {
         crop.height = rounded(native.width, r->aspect_height, r->aspect_width);
         crop.y += (native.height - crop.height) / 2;
     }
-    const GrLiveFit *previous = r->previous;
-    if (previous && previous->native.x == crop.x && previous->native.y == crop.y &&
-        previous->native.width == crop.width && previous->native.height == crop.height) {
-        /* AF can change the source raster while leaving the native crop unchanged. */
-        LcdScale h = lcd_scale(previous->viewport.width, plane.source_width);
-        LcdScale v = lcd_scale(previous->viewport.height, plane.source_height);
-        if (h.pixels == previous->viewport.width && v.pixels == previous->viewport.height &&
-            place_frame(r, stock, &plane, native, crop, h, v))
-            return 1;
-    }
 
     Gr135ShotPlan composed;
     if (!layout(&composed, r, stock, crop.width & ~1u, crop.height))
         return 0;
-    unsigned scale = minimum((r->screen_width << 12) / composed.width,
-                             (r->screen_height << 12) / composed.height);
-    unsigned longer_side = native.width > native.height ? native.width : native.height;
-    unsigned step = 4096 / longer_side;
-    if (!step) step = 1;
-    step = minimum(step, 16);
-    while (scale >= 1024) {
-        LcdScale h = lcd_scale(rounded(native.width, scale, 4096), plane.source_width);
-        LcdScale v = lcd_scale(rounded(native.height, scale, 4096), plane.source_height);
-        if (place_frame(r, stock, &plane, native, crop, h, v))
-            return 1;
-        scale -= step;
+    unsigned max_x = (r->screen_width << 12) / composed.width;
+    unsigned max_y = (r->screen_height << 12) / composed.height;
+    unsigned scale = minimum(max_x, max_y);
+    /* Include the next even step for rounding of the matte, and allow a
+       shaded axis to use its full plane when inward rounding consumes rows. */
+    unsigned w = minimum(r->screen_width, rounded(native.width, scale, 4096) + 2) & ~1u;
+    unsigned h = minimum(r->screen_height, rounded(native.height, scale, 4096) + 2) & ~1u;
+    if (crop.height < native.height && max_y > max_x) h = r->screen_height;
+    if (crop.width < native.width && max_x > max_y) w = r->screen_width;
+    const GrLiveFit *prev = r->previous;
+    if (prev && prev->native.width == crop.width && prev->native.height == crop.height) {
+        w = prev->viewport.width;
+        h = prev->viewport.height;
+    }
+    LcdAxis x = {0}, y = {0};
+    while (w >= native.width / 4 && h >= native.height / 4 && w && h) {
+        if (w != x.scale.pixels)
+            x = fit_axis(w, plane.source_width, other_w, native.width, crop.x - native.x, crop.width);
+        if (h != y.scale.pixels)
+            y = fit_axis(h, plane.source_height, other_h, native.height, crop.y - native.y, crop.height);
+        if (place_frame(r, stock, &plane, crop, x, y)) return 1;
+        w = x.scale.pixels;
+        h = y.scale.pixels;
+        if (!w || !h) break;
+        if (w * native.height > h * native.width || (w * native.height == h * native.width && max_x < max_y)) w -= 2;
+        else h -= 2;
     }
     return 0;
 }
@@ -187,6 +221,9 @@ static void draw_film(const GrLiveBorder *live, const Gr135ShotPlan *layout, con
             row[x] = edge;
             row[width - 1 - x] = edge;
         }
+        unsigned inset = gr_film_gate_inset(layout->gate, layout->photo.width, layout->photo.height, y - band);
+        if (inset)
+            for (unsigned x = side + inset; x < width - side - inset; ++x) row[x] = edge;
     }
 }
 
@@ -204,7 +241,8 @@ void gr135_draw_live(const GrLiveBorder *live, Gr135Bytes stock, const GrExposur
         return;
     }
     Gr135ShotPlan layout;
-    if (!gr135_border_layout(&layout, live->selection, stock, live->photo_width, live->photo_height, 0))
+    unsigned choice = live->selection | (live->gate << GR_FILM_GATE_SHIFT);
+    if (!gr135_border_layout(&layout, choice, stock, live->photo_width, live->photo_height, 0))
         return;
     /* Repaint from cached LCD pixels until the stock or aperture changes. */
     if (cache && (cache->selection != live->selection || cache->photo_width != live->photo_width ||

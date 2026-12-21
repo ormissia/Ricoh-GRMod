@@ -3,6 +3,7 @@
 #define GR_BORDER_LIVE_PREVIEW_H
 
 #include <stdint.h>
+#include "../film_gate.h"
 
 typedef struct {
     uint32_t *pixels;
@@ -10,6 +11,7 @@ typedef struct {
     unsigned selection, orientation;
     uint32_t apex[3];
     unsigned has_exposure;
+    unsigned gate;
 } GrLiveBorder;
 
 typedef struct {
@@ -36,6 +38,7 @@ typedef struct {
     unsigned aspect_width, aspect_height;
     GrLiveFit *result;
     const GrLiveFit *previous;
+    unsigned gate;
 } GrLiveRequest;
 
 #define GR_LIVE_SELECTION 0x1ffu

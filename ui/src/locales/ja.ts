@@ -199,6 +199,7 @@ export const ja: Dict = {
   navHdr: 'HDR ゲインマップ', hdrSub: 'JPEG に HDR ゲインマップを書き込み、HDR 対応の画面でハイライトをより明るく表示します', hdrLine: 'HDR ゲインマップ  ·  JPEG にゲインマップ（「撮影設定」›「HDR」でオン/オフ）',
   navFilmEdge135: 'フィルム枠', filmEdge135Sub: 'ファームウェアに追加する枠と、カメラでのフィルムの表示順を設定します。単写 JPEG は L、M、S、XS と HDR に対応します。',
   filmEdgeEdit: '枠を選択', filmEdgeSearch: 'フィルムを検索', filmEdgeOrder: 'カメラの表示順 · {n} 種類', filmEdgeClear: 'すべて解除', filmEdgeOff: 'オフ', filmEdgeGrIncluded: 'GR の全 {n} 種類が書き出しに含まれます。', filmEdgeNoMatch: '該当するフィルムはありません',
+  filmEdgeClearShared: '解除（{other} の同銘柄も）',
   filmEdgePreviewFailed: 'フィルム枠のプレビューを読み込めませんでした。',
   navHlg: 'HLG 写真（実験的）', hlgSub: 'Cinema の後に HLG イメージコントロールを追加し、BT.2100 HLG HDR JPEG を直接出力します（追加スロット 1 枠を使用）', hlgLine: 'HLG 写真  ·  HLG スタイルを追加し BT.2100 HLG JPEG を出力（追加スロット 1 枠を使用）', hlgNeedSlot: '追加スロットが上限（{n} 個）に達しています。HLG 写真を有効にするには 1 枠空けてください',
   navFlash: 'フラッシュ機能の強化', flashSub: 'ダイレクト発光：フラッシュを一定の出力で発光させ、カメラはピント位置の距離と入力したガイドナンバーから露出を決めます。',

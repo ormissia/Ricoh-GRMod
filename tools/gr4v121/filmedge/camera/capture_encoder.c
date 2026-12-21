@@ -44,7 +44,7 @@ typedef struct {
 } ReviewCall;
 
 typedef struct {
-    Gr135Bridge *bridge;
+    Gr135ProductionState *state;
     const Gr135CaptureContext *context;
     Gr135CaptureOwner *capture;
 } Gr135LayoutOwner;
@@ -81,6 +81,7 @@ enum {
     OP_PLAY_RESUME_ALBUM = 47,
     OP_PLAY_RETRY_INDEX = 48,
     OP_PLAY_SKIP_FOLLOWUP = 49,
+    OP_LIVE_GATE_INSET = 50,
 };
 
 _Static_assert(offsetof(Gr135CaptureContext, stocks) == sizeof(struct ctx), "HDR context prefix");
@@ -94,6 +95,7 @@ static Gr135ProductionState *production_state(const Gr135CaptureContext *k, int 
     if (!fresh)
         return NULL;
     memset(fresh, 0, sizeof(*fresh));
+    gr135_playback_init(&fresh->playback, &fresh->bridge.review);
     if (__atomic_compare_exchange_n(k->hdr.state, &observed, fresh, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return fresh;
     k->hdr.free(fresh);
@@ -129,18 +131,23 @@ static void raster_free(void *user, void *data) {
 
 static int restore_layout(void *context, void *recipe, const void *shot, const uint8_t *base) {
     Gr135LayoutOwner *owner = context;
-    return gr135_capture_restore(owner->bridge, &owner->context->budget, recipe, shot, base);
+    return gr135_capture_restore(&owner->state->bridge, &owner->context->budget, recipe, shot, base);
 }
 
 static int preview_ready(void *context, const GrFrame422 *screen, FilmRect active) {
     Gr135LayoutOwner *owner = context;
     const Gr135CaptureContext *k = owner->context;
-    return gr135_review_publish(&owner->bridge->review, owner->capture->review_shot, screen, active,
-                                owner->capture->plan.orientation, k->image_pool(), k->image_alloc, k->image_free);
+    uint32_t shot = owner->capture->review_shot;
+    if (!gr135_review_publish(&owner->state->bridge.review, shot, screen, active, owner->capture->plan.orientation,
+                              k->image_pool(), k->image_alloc, k->image_free))
+        return 0;
+    gr135_playback_ready(&owner->state->playback, shot);
+    return 1;
 }
 
-static uintptr_t capture(const Gr135CaptureContext *k, Gr135Bridge *bridge, void *encoder,
+static uintptr_t capture(const Gr135CaptureContext *k, Gr135ProductionState *state, void *encoder,
                          const Gr135JpegArgs *args) {
+    Gr135Bridge *bridge = state ? &state->bridge : NULL;
     Gr135CaptureOwner *owner = bridge ? gr135_capture_owner(bridge, args->config) : NULL;
     if (!owner)
         return k->ordinary_execute(encoder, args);
@@ -154,7 +161,7 @@ static uintptr_t capture(const Gr135CaptureContext *k, Gr135Bridge *bridge, void
             owner->plan.frame = 1 + owner->exposure % (owner->plan.medium ? 99u : 36u);
         }
     }
-    Gr135LayoutOwner layout = {bridge, k, owner};
+    Gr135LayoutOwner layout = {state, k, owner};
     Gr135CaptureServices services = {
         .image_pool = k->image_pool,
         .allocate = k->image_alloc,
@@ -167,10 +174,11 @@ static uintptr_t capture(const Gr135CaptureContext *k, Gr135Bridge *bridge, void
         .restore_context = &layout,
     };
     uintptr_t result = gr135_capture_encode(&services, &owner->plan, encoder, args, &owner->encoded);
-    if (__atomic_load_n(&owner->encoded.state, __ATOMIC_ACQUIRE) == GR135_FRAMED)
+    if (__atomic_load_n(&owner->encoded.state, __ATOMIC_ACQUIRE) == GR135_FRAMED) {
         owner->pending_counter = NULL;
-    else
+    } else {
         gr135_review_retire(&bridge->review, owner->review_shot);
+    }
     return result;
 }
 
@@ -187,6 +195,11 @@ __attribute__((section(".text.film_entry"))) uint32_t gr135_writer(const Gr135Ca
         const GrLiveRequest *request = (const GrLiveRequest *)a;
         return supports_border(k) && gr135_fit_live(request, k->stocks[request->selection & 1]);
     }
+    if (op == OP_LIVE_GATE_INSET) {
+        const GrLiveFit *fit = (const GrLiveFit *)a;
+        return gr_film_gate_inset((fit->request & GR_FILM_GATE_MASK) >> GR_FILM_GATE_SHIFT,
+                                  fit->aperture.width, fit->aperture.height, b);
+    }
     if (op == OP_REVIEW_SCREEN) {
         Gr135ProductionState *state = production_state(k, 0);
         gr135_review_screen((void *)a, state ? &state->first_frame : NULL);
@@ -196,10 +209,11 @@ __attribute__((section(".text.film_entry"))) uint32_t gr135_writer(const Gr135Ca
         return gr135_capture_failed_batch((const void *)a);
     if (op == OP_BUDGET) {
         unsigned menu = selected_border(k);
-        Gr135ProductionState *state = production_state(k, menu != 0);
+        unsigned selection = menu & ~GR_FILM_GATE_MASK;
+        Gr135ProductionState *state = production_state(k, selection != 0);
         if (!state)
             return k->budget.ordinary_total((void *)a);
-        Gr135Bytes bank = menu < GR_BORDER_SELECTION ? k->stocks[menu & 1] : (Gr135Bytes){0};
+        Gr135Bytes bank = selection < GR_BORDER_SELECTION ? k->stocks[selection & 1] : (Gr135Bytes){0};
         return gr135_capture_budget(&state->bridge, &k->budget, (void *)a, menu, bank);
     }
     Gr135ProductionState *state =
@@ -212,7 +226,7 @@ __attribute__((section(".text.film_entry"))) uint32_t gr135_writer(const Gr135Ca
     struct frame_area area;
     switch (op) {
     case OP_CAPTURE:
-        return capture(k, bridge, (void *)a, (const Gr135JpegArgs *)b);
+        return capture(k, state, (void *)a, (const Gr135JpegArgs *)b);
     case OP_MAXIMUM:
         return bridge ? gr135_capture_maximum(bridge, &k->budget, (void *)a, (const void *)b, (void *)c)
                       : k->budget.ordinary_maximum((void *)a, (const void *)b);
@@ -295,7 +309,7 @@ __attribute__((section(".text.film_entry"))) uint32_t gr135_writer(const Gr135Ca
         if (owner && __atomic_load_n(&owner->encoded.submitting, __ATOMIC_ACQUIRE) == cfg) {
             FilmRect photo = owner->plan.photo, art = owner->plan.artwork;
             area = (struct frame_area){photo.x, photo.y, photo.width, photo.height,
-                                       art.x, art.y, art.width, art.height};
+                                       art.x, art.y, art.width, art.height, owner->plan.gate};
             b = (uintptr_t)&area;
         }
         break;

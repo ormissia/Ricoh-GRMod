@@ -171,19 +171,10 @@ static void fill_picture(Gr135JpegPicture *p, GrFrame422 *v, uint8_t *base, unsi
     }
 }
 
-static void publish_preview(const Gr135CaptureServices *s, GrFrame422 *owned, const GrFrame422 *temporary) {
-    sync_frame(s, owned);
-    for (unsigned y = 0; y < owned->height; ++y) {
-        size_t from = (size_t)y * temporary->stride, to = (size_t)y * owned->stride;
-        memcpy(owned->y + to, temporary->y + from, owned->width);
-        memcpy(owned->cbcr + to, temporary->cbcr + from, owned->width);
-    }
-    sync_frame(s, owned);
-}
-
-/* Compose the first playback frame from this shot's cropped pixels before sizing the full canvas. */
+/* The cache takes a copy synchronously. Borrow the as-yet undrawn full canvas
+   for the reduced source and framed review, then overwrite it with the final. */
 static int publish_review_preview(const Gr135CaptureServices *s, const Gr135ShotPlan *p,
-                                  const GrFrame422 *source, void *pool) {
+                                  const GrFrame422 *source, uint8_t *buffer, uint32_t bytes) {
     unsigned limit_x = p->orientation & 1 ? GR_REVIEW_HEIGHT : GR_REVIEW_WIDTH;
     unsigned limit_y = p->orientation & 1 ? GR_REVIEW_WIDTH : GR_REVIEW_HEIGHT;
     unsigned sx = (limit_x << 16) / p->width, sy = (limit_y << 16) / p->height;
@@ -201,16 +192,14 @@ static int publish_review_preview(const Gr135CaptureServices *s, const Gr135Shot
         unsigned width = p->gr_style ? border.width : film.width;
         unsigned height = p->gr_style ? border.height : film.height;
         unsigned source_plane = w * h, framed_plane = width * height;
-        uint8_t *buffer = s->allocate(pool, 2 * (source_plane + framed_plane), 0);
-        if (buffer) {
+        if (2 * (source_plane + framed_plane) <= bytes) {
             GrFrame422 reduced = {buffer, buffer + source_plane, source_plane, source_plane, w, h, w};
             uint8_t *canvas = buffer + 2 * source_plane;
             GrFrame422 framed = {canvas, canvas + framed_plane, framed_plane, framed_plane, width, height, width};
             if (gr422_resize(source, &reduced) &&
                 (p->gr_style ? gr_border_draw(p->gr_style, &border, &p->exposure, &reduced, &framed)
-                             : gr135_frame422(&film, &reduced, &framed)))
+                             : gr135_frame422(&film, &reduced, &framed, p->gate)))
                 published = s->preview_ready(s->restore_context, &framed, (FilmRect){0, 0, width, height});
-            s->release(pool, buffer);
         }
     }
     film135_destroy(&film);
@@ -235,8 +224,8 @@ uintptr_t gr135_capture_encode(const Gr135CaptureServices *s, const Gr135ShotPla
         __atomic_store_n(&result->state, GR135_NATIVE_LAYOUT_UNAVAILABLE, __ATOMIC_RELEASE);
         return 0;
     }
-    GrFrame422 source[3], fresh[3];
-    Gr135JpegPicture pictures[3];
+    GrFrame422 source[3], framed;
+    Gr135JpegPicture main;
     FilmRect active[3];
     Film135 film = {0};
     void *pool = NULL;
@@ -246,37 +235,34 @@ uintptr_t gr135_capture_encode(const Gr135CaptureServices *s, const Gr135ShotPla
     if (inputs(cfg, source) && source[0].width == p->source_width && source[0].height == p->source_height &&
         p->width <= (UINT16_MAX & ~63u) && (p->gr_style || p->frame)) {
         pool = s->image_pool();
-        if (pool && s->preview_ready) {
-            sync_frame(s, source);
-            review_ready = publish_review_preview(s, p, source, pool);
-        }
     }
     if (pool && (p->gr_style || (gr_film_open(&film, source[0].width, source[0].height, p->stock.data,
                                              p->stock.bytes, p->frame, s->raster_memory) &&
                                 film.width == p->width && film.height == p->height))) {
-        unsigned w[3] = {p->width, source[1].width, source[2].width};
-        unsigned h[3] = {p->height, source[1].height, source[2].height};
-        const uint64_t total = 2ull * ((w[0] + 63) & ~63u) * h[0] + 2u * (768u * 480u + 192u * 120u);
+        const uint64_t total = 2ull * ((p->width + 63) & ~63u) * p->height;
         if (total <= UINT32_MAX)
             base = s->allocate(pool, (uint32_t)total, 0);
         if (base && !((uintptr_t)base & 63)) {
-            uint8_t *next = base;
-            for (int i = 0; i < 3; ++i) {
-                pictures[i] = *cfg->pictures[i];
-                fill_picture(pictures + i, fresh + i, next, w[i], h[i]);
-                next += fresh[i].y_bytes + fresh[i].cbcr_bytes;
-            }
+            sync_frame(s, source);
+            if (s->preview_ready)
+                review_ready = publish_review_preview(s, p, source, base, (uint32_t)total);
+            main = *cfg->pictures[0];
+            fill_picture(&main, &framed, base, p->width, p->height);
             active[0] = (FilmRect){0, 0, p->width, p->height};
-            if (!s->preview_ready)
-                sync_frame(s, source);
-            int drawn = p->gr_style ? gr_border_draw(p->gr_style, &border, &p->exposure, source, fresh)
-                                    : gr135_frame422(&film, source, fresh);
-            ready = drawn && gr135_preview422(fresh, fresh + 1, active + 1) &&
-                    gr135_preview422(fresh, fresh + 2, active + 2);
+            int drawn = p->gr_style ? gr_border_draw(p->gr_style, &border, &p->exposure, source, &framed)
+                                    : gr135_frame422(&film, source, &framed, p->gate);
+            if (drawn) {
+                /* inputs() verified the two native previews are disjoint from main and aux. */
+                sync_frame(s, source + 1);
+                sync_frame(s, source + 2);
+                ready = gr135_previews422(&framed, source + 1, active + 1);
+            }
             if (ready) {
                 if (!review_ready && s->preview_ready)
-                    s->preview_ready(s->restore_context, fresh + 1, active[1]);
+                    review_ready = s->preview_ready(s->restore_context, source + 1, active[1]);
                 sync_bytes(s, base, (uint32_t)total);
+                sync_frame(s, source + 1);
+                sync_frame(s, source + 2);
             }
         }
     }
@@ -297,9 +283,9 @@ uintptr_t gr135_capture_encode(const Gr135CaptureServices *s, const Gr135ShotPla
     Gr135JpegConfig local = *cfg;
     Gr135JpegArgs call = *args;
     call.config = &local;
+    local.pictures[0] = &main;
     Gr135Bytes reserved[3];
     for (int i = 0; i < 3; ++i) {
-        local.pictures[i] = pictures + i;
         reserved[i] = (Gr135Bytes){local.outputs[i]->data, local.outputs[i]->capacity};
     }
     __atomic_store_n(&result->submitting, &local, __ATOMIC_RELEASE);
@@ -307,16 +293,14 @@ uintptr_t gr135_capture_encode(const Gr135CaptureServices *s, const Gr135ShotPla
     __atomic_store_n(&result->submitting, NULL, __ATOMIC_RELEASE);
     int complete = 1;
     for (int i = 0; i < 3; ++i)
-        complete &= completed(s, local.outputs[i], reserved[i], pictures[i].width, pictures[i].height);
+        complete &= completed(s, local.outputs[i], reserved[i], local.pictures[i]->width, local.pictures[i]->height);
     if (complete) {
         identify_framed_thumbnail(s, local.outputs[2], p);
-        for (int i = 1; i < 3; ++i)
-            publish_preview(s, source + i, fresh + i);
         for (int i = 0; i < 3; ++i) {
             FilmRect r = active[i];
             result->streams[i] = (Gr135Bytes){local.outputs[i]->data, local.outputs[i]->actual};
             result->images[i] =
-                (Gr135ImageGeometry){pictures[i].width, pictures[i].height, r.x, r.y, r.width, r.height};
+                (Gr135ImageGeometry){local.pictures[i]->width, local.pictures[i]->height, r.x, r.y, r.width, r.height};
         }
         result->shot = cfg->shot;
         __atomic_store_n(&result->state, GR135_FRAMED, __ATOMIC_RELEASE);
@@ -324,6 +308,9 @@ uintptr_t gr135_capture_encode(const Gr135CaptureServices *s, const Gr135ShotPla
         __atomic_store_n(&result->state, GR135_NATIVE_INCOMPLETE, __ATOMIC_RELEASE);
     }
     s->release(pool, base);
+    /* Pool pressure can prevent the independent screen copy until the main canvas is freed. */
+    if (complete && !review_ready && s->preview_ready)
+        s->preview_ready(s->restore_context, source + 1, active[1]);
     return native_result;
 }
 

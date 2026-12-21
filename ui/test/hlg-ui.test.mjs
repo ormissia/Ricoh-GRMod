@@ -123,6 +123,30 @@ const cameraStocks = ['ilford_hp5_plus_400', 'fujifilm_velvia_50', 'kodak_portra
 const grOrder = [8, 3, 1, 4, 5, 6, 7, 2];
 
 describe('Borders for the GR IV HDF', () => {
+  it('has a high-resolution layer with room for the same photo for every camera border', async () => {
+    const { FILMEDGE_CATALOG, grBorderNames } = await import('../src/film-edge');
+    const film = FILMEDGE_CATALOG.map(({ id }) => id);
+    const medium = FILMEDGE_CATALOG.filter(({ supports120 }) => supports120).map(({ id }) => id);
+    const gr = grBorderNames.map((_, i) => String(i + 1));
+    for (const [ids, { layers, width, height }] of [
+      [film, await import('../src/assets/border-layers/135')],
+      [medium, await import('../src/assets/border-layers/120')],
+      [gr, await import('../src/assets/border-layers/GR')],
+    ]) {
+      expect(Object.keys(layers)).toEqual(ids);
+      expect(width).toBeGreaterThanOrEqual(1280);
+      expect(width / height).toBe(3 / 2);
+      for (const [x, y, url] of Object.values(layers)) {
+        // The lossless WebP header stores the two canvas dimensions minus one in 14 bits each.
+        const bytes = Buffer.from(url.split(',')[1], 'base64');
+        expect(bytes.toString('ascii', 8, 16)).toBe('WEBPVP8L');
+        const dimensions = bytes.readUInt32LE(21);
+        expect((dimensions & 0x3fff) + 1).toBeGreaterThanOrEqual(x + width);
+        expect(((dimensions >>> 14) & 0x3fff) + 1).toBeGreaterThanOrEqual(y + height);
+      }
+    }
+  });
+
   it('shows the border menu and its status on the HDF extras page', async () => {
     const { ExtrasPage } = await import('../src/pages/features');
     const html = () => renderToString(createElement(ExtrasPage));
@@ -156,6 +180,8 @@ describe('Borders for the GR IV HDF', () => {
   it('restores the ordered selection and builds it as the only change', async () => {
     store.setFilmEdge135(true, [cameraStocks[0], cameraStocks[1], cameraStocks[0], 'unknown', cameraStocks[2]], grOrder);
     await flush();
+    const project = JSON.parse(new TextDecoder().decode(mocks.files.get('project.json')));
+    mocks.files.set('project.json', new TextEncoder().encode(JSON.stringify({ ...project, filmEdgeGate: 2 })));
     vi.resetModules();
     store = await import('../src/store');
     await store.init();
@@ -164,6 +190,7 @@ describe('Borders for the GR IV HDF', () => {
     expect(store.extrasOn()).toBe(true);
     expect(store.getState().filmEdge135Stocks).toEqual(cameraStocks);
     expect(store.getState().filmEdgeGrOrder).toEqual(grOrder);
+    expect(store.getState()).not.toHaveProperty('filmEdgeGate');
     const pending = store.outputFirmware({ kind: 'folder' });
     await flush();
     expect(store.getState().confirm.lines).toEqual([`${i18n.t('navFilmEdge135')} · Ilford HP5 Plus 400 → Fujifilm Velvia 50 → Kodak Portra 400`]);
@@ -171,6 +198,7 @@ describe('Borders for the GR IV HDF', () => {
     await pending;
     const options = mocks.engine.build.mock.calls[0][3];
     expect(options).toMatchObject({ filmEdge135: true, filmEdge135Stocks: cameraStocks, filmEdgeGrOrder: grOrder });
+    expect(options).not.toHaveProperty('filmEdgeGate');
     expect(options.hdrGainMap).toBeUndefined();
   });
 

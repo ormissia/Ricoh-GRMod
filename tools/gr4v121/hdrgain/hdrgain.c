@@ -60,10 +60,13 @@ struct picture {
 };
 
 #ifdef HDR_FILM_CANVAS
+#include "../filmedge/film_gate.h"
+
 /* The compositor supplies the original image rectangle and any artwork over it in stored coordinates. */
 struct frame_area {
   u16 left, top, width, height;
   u16 art_left, art_top, art_width, art_height;
+  u16 gate;
 };
 #endif
 
@@ -598,6 +601,7 @@ struct gain_view {
   u32 first_x, last_x, first_y, last_y;
 #ifdef HDR_FILM_CANVAS
   u32 art_first_x, art_last_x, art_first_y, art_last_y;
+  u32 width, height, gate;
 #endif
 };
 
@@ -628,9 +632,13 @@ static u32 meter(const struct ctx *k, const struct picture *p, const struct gain
   for (u32 j = 0; j < 24; j++) {
     u32 y = (2 * j + 1) * h / 48;
     u32 qy = grid_coord(y, v->dy, v->scene->rows);
+#ifdef HDR_FILM_CANVAS
+    u32 inset = gr_film_gate_inset(v->gate, w, h, y);
+#endif
     for (u32 i = 0; i < 32; i++) {
       u32 x = (2 * i + 1) * w / 64;
 #ifdef HDR_FILM_CANVAS
+      if (inset && x >= inset && x < w - inset) continue;
       u32 gx = (v->left+x)/4, gy = (v->top+y)/4;
       if (gy >= v->art_first_y && gy < v->art_last_y && gx >= v->art_first_x && gx < v->art_last_x)
         continue;
@@ -671,10 +679,12 @@ static struct gain_view gain_window(const struct ctx *k, const struct picture *p
   v.scale = 256;
 #ifdef HDR_FILM_CANVAS
   v.art_first_x = v.art_last_x = v.art_first_y = v.art_last_y = 0;
+  v.width = v.height = v.gate = 0;
   const struct frame_area *area = (const struct frame_area *)(uintptr_t)inner;
   if (area) {
-    w = area->width; h = area->height;
+    w = v.width = area->width; h = v.height = area->height;
     v.left = area->left; v.top = area->top;
+    v.gate = area->gate;
     /* Keep a zero gain JPEG block and bilinear support next to each added edge. */
     if (v.left) v.first_x = (v.left + 35) / 32 * 8;
     if (v.top) v.first_y = (v.top + 35) / 32 * 8;
@@ -702,6 +712,29 @@ static struct gain_view gain_window(const struct ctx *k, const struct picture *p
   }
   return v;
 }
+
+#ifdef HDR_FILM_CANVAS
+struct gain_span { u32 first, last; };
+
+static struct gain_span neutral_span(const struct gain_view *v, u32 gy) {
+  if (gy >= v->art_first_y && gy < v->art_last_y)
+    return (struct gain_span){v->art_first_x, v->art_last_x};
+  if (!v->gate) return (struct gain_span){0};
+
+  /* Neutralize complete JPEG blocks that meet the matte or its bilinear support. */
+  u32 first = (gy & ~7u) * 4, last = first + 35, bottom = v->top + v->height;
+  if (last < v->top || first >= bottom + 4) return (struct gain_span){0};
+  u32 y0 = first > v->top + 4 ? first - v->top - 4 : 0;
+  u32 y1 = last < bottom ? last - v->top : v->height - 1;
+  /* Each recess is widest nearest its outside edge. */
+  u32 a = gr_film_gate_inset(v->gate, v->width, v->height, y0);
+  u32 b = gr_film_gate_inset(v->gate, v->width, v->height, y1);
+  u32 inset = !a || (b && b < a) ? b : a;
+  if (!inset) return (struct gain_span){0};
+  u32 left = v->left + inset, right = v->left + v->width - inset;
+  return (struct gain_span){left > 4 ? (left - 4) / 32 * 8 : 0, (right + 35) / 32 * 8};
+}
+#endif
 
 struct gain_sample { u8 gain, luma; };
 
@@ -747,14 +780,14 @@ static void map_row(const struct ctx *k, const struct picture *p, const struct g
   }
   for (x = 0; x < v->first_x; x++) row[x] = 0;
 #ifdef HDR_FILM_CANVAS
-  int artwork = gy >= v->art_first_y && gy < v->art_last_y;
+  struct gain_span matte = neutral_span(v, gy);
 #endif
   if (samples) {
     const struct raw_scene *s = v->scene;
     u32 qy = grid_coord(gy * 4 + 2 - v->top, v->dy, s->rows);
     for (; x < v->last_x; x++) {
 #ifdef HDR_FILM_CANVAS
-      if (artwork && x >= v->art_first_x && x < v->art_last_x) {
+      if (x >= matte.first && x < matte.last) {
         samples[x] = (struct gain_sample){0, row[x]};
         continue;
       }
@@ -767,7 +800,7 @@ static void map_row(const struct ctx *k, const struct picture *p, const struct g
   } else {
     for (; x < v->last_x; x++) {
 #ifdef HDR_FILM_CANVAS
-      if (artwork && x >= v->art_first_x && x < v->art_last_x) { row[x] = 0; continue; }
+      if (x >= matte.first && x < matte.last) { row[x] = 0; continue; }
 #endif
       row[x] = k->code[row[x]];
     }

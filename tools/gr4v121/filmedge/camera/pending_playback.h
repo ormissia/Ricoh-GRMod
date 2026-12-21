@@ -3,7 +3,14 @@
 #define GR135_PENDING_PLAYBACK_H
 #include "pending_review.h"
 
-typedef struct {
+typedef struct Gr135PendingPlayback Gr135PendingPlayback;
+typedef void (*Gr135PreviewHandler)(Gr135PendingPlayback *, unsigned, uint32_t);
+
+struct Gr135PendingPlayback {
+    /* The application event holds this object until the UI consumes it. */
+    Gr135PreviewHandler *vtable;
+    Gr135PreviewHandler on_preview;
+    Gr135ReviewCache *cache;
     uint32_t generation, requested, photo;
     void *command;
     uint32_t command_generation;
@@ -13,10 +20,12 @@ typedef struct {
     struct { uint32_t photo, key; const void *store_image; } files[3];
     uint32_t written_photo, retry, deferred, index_generation;
     uint8_t media, options, index_retries, index_wait;
-    uint32_t preview_retry;
-} Gr135PendingPlayback;
+};
 
-void gr135_playback_button(Gr135PendingPlayback *play, const Gr135ReviewCache *cache);
+void gr135_playback_init(Gr135PendingPlayback *play, Gr135ReviewCache *cache);
+void gr135_playback_ready(Gr135PendingPlayback *play, uint32_t shot);
+
+void gr135_playback_button(Gr135PendingPlayback *play, Gr135ReviewCache *cache);
 void gr135_playback_cancel(Gr135PendingPlayback *play);
 unsigned gr135_playback_marker(Gr135PendingPlayback *play, const Gr135ReviewCache *cache);
 void gr135_playback_bind(Gr135PendingPlayback *play, uint8_t *command);

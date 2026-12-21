@@ -181,7 +181,7 @@ function paint(px: Uint8Array, w: number, box: readonly [number, number, number,
 }
 
 /** A tile as the camera's: transparent edge, grey border, dark inside. */
-function tile(w: number, h: number, inset: readonly [number, number]): Uint8Array {
+export function drawMenuIconTile(w: number, h: number, inset: readonly [number, number]): Uint8Array {
   const px = new Uint8Array(w * h * 4);
   const [ix, iy] = inset;
   for (let y = 0; y < h; y++) {
@@ -201,7 +201,7 @@ function tile(w: number, h: number, inset: readonly [number, number]): Uint8Arra
  */
 export function drawGridIcon(lines: readonly boolean[], divisions: 3 | 4): Uint8Array {
   const W = 60;
-  const px = tile(W, 40, [3, 1]);
+  const px = drawMenuIconTile(W, 40, [3, 1]);
   // White frame (2 px) inside: x 5..54, y 3..36; the lines' area x 7..52 (46), y 5..34 (30).
   const rect = (x0: number, y0: number, x1: number, y1: number): void => {
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) blend(px, W, x, y, 1, 255);
@@ -241,7 +241,7 @@ export function drawGridIcon(lines: readonly boolean[], divisions: 3 | 4): Uint8
  */
 export function drawShadeIcon(opacity: number): Uint8Array {
   const W = 40;
-  const px = tile(W, W, [1, 1]);
+  const px = drawMenuIconTile(W, W, [1, 1]);
   const light = 200, dark = 53;
   const band = Math.round(light + (dark - light) * opacity);
   // Frame x 5..34 (30), y 10..29 (20); window y 15..24.

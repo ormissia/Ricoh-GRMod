@@ -25,11 +25,11 @@ function liveAspects(p: Patch, ratios: readonly RatioEntry[]): number {
 }
 
 export function installFilmLivePreview(
-  p: Patch, menu: ReturnType<typeof filmEdgeMenu>, fn: number, jpeg: { drawLive: number; fitLive: number },
+  p: Patch, menu: ReturnType<typeof filmEdgeMenu>, fn: number, jpeg: { drawLive: number; fitLive: number; gateInset: number },
   ratios: readonly RatioEntry[], modern: boolean, hlgStyle?: number,
 ): number {
   const context = p.append(u32le([menu.context, fn, jpeg.drawLive, jpeg.fitLive, liveAspects(p, ratios),
-    hlgStyle === undefined ? 0 : LOOK_STASH, hlgStyle ?? 0, SCREEN_W, SCREEN_H]), 4);
+    hlgStyle === undefined ? 0 : LOOK_STASH, hlgStyle ?? 0, SCREEN_W, SCREEN_H, jpeg.gateInset]), 4);
   const load = (reg: string) => `movw ${reg},#${context & 65535}; movt ${reg},#${context >>> 16}`;
   const callback = (name: keyof typeof FILM_MENU_EXPORTS) => menu.code + FILM_MENU_EXPORTS[name];
   const arm = (source: string) => p.append((at) => assembleWords(source, at), 16);

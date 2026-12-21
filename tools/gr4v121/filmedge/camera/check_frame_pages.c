@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "frame422.h"
 #include "vector_page.h"
+#include "../film_gate.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +26,7 @@ static void check_corners(const uint8_t *data, size_t bytes, unsigned number,
     Film135 wide = {0};
     assert(gr_film_open(&wide, dst->width, h, data, bytes, number, (FilmMemory){NULL, allocate, release}));
     GrFrame422 src = frame(dst->width, h), ref = frame(wide.width, wide.height);
-    assert(gr135_frame422(&wide, &src, &ref));
+    assert(gr135_frame422(&wide, &src, &ref, GR_FILM_GATE_SQUARE));
     for (unsigned corner = 0; corner < 4; ++corner) {
         unsigned x0 = corner & 1 ? dst->width - side : 0, y0 = corner & 2 ? dst->height - top : 0;
         unsigned contrast = 0, error = 0;
@@ -52,6 +53,33 @@ static void check_size(const uint8_t *data, size_t bytes, int w, int h, int expe
     assert(width == expected_w && height == expected_h);
 }
 
+static void check_gates(Film135 *film, const GrFrame422 *src, GrFrame422 *dst) {
+    unsigned w = src->width, h = src->height;
+    unsigned eared = gr_film_gate_inset(GR_FILM_GATE_EARED, w, h, 0);
+    unsigned shouldered = gr_film_gate_inset(GR_FILM_GATE_SHOULDERED, w, h, 0);
+    assert(eared && shouldered > eared);
+    assert(gr_film_gate_inset(GR_FILM_GATE_EARED, w, h, h - 1) == eared);
+    assert(!gr_film_gate_inset(GR_FILM_GATE_SHOULDERED, w, h, h - 1));
+    for (unsigned gate = GR_FILM_GATE_EARED; gate <= GR_FILM_GATE_SHOULDERED; ++gate) {
+        assert(gr135_frame422(film, src, dst, gate));
+        for (unsigned y = 0; y < h; ++y) {
+            unsigned inset = gr_film_gate_inset(gate, w, h, y);
+            assert(!(inset & 1));
+            size_t from = y * src->stride, to = (y + film->top) * dst->stride + film->left;
+            for (unsigned x = 0; x < w; ++x) {
+                if (inset && x >= inset && x < w - inset) {
+                    unsigned actual_x = film->left + x, actual_y = film->top + y;
+                    assert(dst->y[to + x] == 12 + film_base_grain(actual_x, actual_y));
+                    assert(dst->cbcr[to + x] == (x & 1 ? 130 : 126));
+                } else {
+                    assert(dst->y[to + x] == src->y[from + x]);
+                    assert(dst->cbcr[to + x] == src->cbcr[from + x]);
+                }
+            }
+        }
+    }
+}
+
 static void check(const uint8_t *data, size_t bytes, unsigned w, unsigned h, unsigned number, int compare_corners) {
     unsigned gauge = data[4] | ((unsigned)data[5] << 8);
     unsigned across = gauge == 135 ? 24 : 56, film_mm = gauge == 135 ? 35 : 61;
@@ -73,7 +101,7 @@ static void check(const uint8_t *data, size_t bytes, unsigned w, unsigned h, uns
             src.cbcr[y * src.stride + x] = (uint8_t)(7*x+5*y);
         }
     }
-    assert(gr135_frame422(&film, &src, &dst));
+    assert(gr135_frame422(&film, &src, &dst, GR_FILM_GATE_SQUARE));
     for (unsigned y = 0; y < dst.height; ++y) {
         const uint8_t *lum = dst.y + y*dst.stride, *ch = dst.cbcr + y*dst.stride;
         if (y >= top && y < top+h) {
@@ -89,7 +117,10 @@ static void check(const uint8_t *data, size_t bytes, unsigned w, unsigned h, uns
         }
         for (unsigned x = dst.width; x < dst.stride; ++x) assert(lum[x] == 0x9f && ch[x] == 0x9f);
     }
-    if (compare_corners) check_corners(data, bytes, number, &dst, side, top);
+    if (compare_corners) {
+        check_corners(data, bytes, number, &dst, side, top);
+        check_gates(&film, &src, &dst);
+    }
     free(src.y);
     free(dst.y);
     film135_destroy(&film);
@@ -118,5 +149,5 @@ int main(int argc, char **argv) {
         check(data, (size_t)length, 246, 27, 2, 0);
         free(data);
     }
-    puts("Film canvas, source planes, full-width strips, side base color and row guards passed.");
+    puts("Film canvas, source planes, full-width strips, side base color, gate mask and row guards passed.");
 }

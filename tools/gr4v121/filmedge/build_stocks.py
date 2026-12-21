@@ -130,6 +130,7 @@ def menu_swatch(executable, source, gauge):
 
 
 def package_previews(executable, profiles, destination, stocks):
+    from camera.gr_border_assets import build_layers
     previews = {}
     indices = {135: [], 120: []}
     for stock_id, stock in stocks:
@@ -157,24 +158,31 @@ export function filmEdgePreviewRgba(index: number): Uint8Array {
 }
 """])
     (destination / "filmedge-previews.ts").write_text("\n".join(output))
+    if destination.resolve() != DESTINATION.resolve():
+        return
+    for gauge in indices:
+        build_layers(executable, gauge, [(key, profiles / f"{key}.g{gauge}") for key, stock in stocks
+                                         if gauge == 135 or stock["supports120"]])
 
 
 def format_icon(medium):
     from PIL import Image, ImageDraw
+    from camera.gr_border_assets import menu_tile
 
     icon = Image.new("RGBA", (FORMAT_ICON_WIDTH, ROW_ICON_SIZE))
+    icon.paste(menu_tile())
     draw = ImageDraw.Draw(icon)
-    rim, body, label = "#dedede", "#373737", "#f6f5f0"
+    shade, background, white = "#808080", "#353536", "#ffffff"
     if medium:
-        draw.rounded_rectangle((11, 5, 28, 34), radius=4, fill=body, outline=rim)
-        for y in (2, 32):
-            draw.rounded_rectangle((9, y, 30, y + 4), radius=2, fill=rim)
-        band = (11, 11, 28, 28)
+        draw.rectangle((14, 9, 25, 30), fill=white)
+        draw.rectangle((22, 12, 25, 27), fill=shade)
+        for y in (6, 30):
+            draw.rounded_rectangle((10, y, 29, y + 3), radius=1, fill=white)
     else:
-        draw.rectangle((14, 2, 25, 7), fill=rim)
-        draw.rounded_rectangle((6, 6, 33, 36), radius=4, fill=body, outline=rim)
-        band = (6, 13, 33, 30)
-    draw.rectangle(band, fill=label)
+        draw.rectangle((16, 6, 23, 11), fill=white)
+        draw.rounded_rectangle((8, 10, 31, 33), radius=3, fill=white)
+        draw.rectangle((10, 13, 29, 30), fill=background)
+        draw.rectangle((12, 17, 27, 25), fill=white)
     return icon
 
 
