@@ -7,9 +7,16 @@ import { modelLabel } from './firmware';
 import { t } from './i18n';
 import type { Key } from './i18n';
 import { compareRows, featureRows, KIND } from './compare';
+import { filmEdgeStockName } from './film-edge';
 import { closeCompare, closeInspect, fmtSize, inspectCompare, inspectFile, useStore } from './store';
 
 const ERROR: Record<'needs-open' | 'unreadable' | 'size', Key> = { 'needs-open': 'inspectNeedsOpen', unreadable: 'inspectUnreadable', size: 'inspectSize' };
+
+function StockDetails({ ids }: { ids: readonly string[] }) {
+  return <details><summary>{t('filmEdgeOrder', { n: ids.length })}</summary>
+    <ol className="inspect-stock-list">{ids.map((id) => <li key={id}>{filmEdgeStockName(id)}</li>)}</ol>
+  </details>;
+}
 
 export function InspectDialog() {
   const v = useStore((s) => s.inspectView);
@@ -45,7 +52,13 @@ export function InspectDialog() {
           {rows && (
             <table className="compare-table">
               <thead><tr><th /><th className="ellipsis" title={v.name}>{v.name}</th><th className="ellipsis" title={o!.name}>{o!.name}</th></tr></thead>
-              <tbody>{rows.map((r) => <tr key={r.label} className={r.differs ? 'diff' : ''}><th scope="row">{r.label}</th><td>{r.a}</td><td>{r.b}</td></tr>)}</tbody>
+              <tbody>{rows.map((r) => {
+                const film = r.label === t('navFilmEdge135');
+                const a = film && s?.filmEdge135Stocks, b = film && o?.summary?.filmEdge135Stocks;
+                return <tr key={r.label} className={r.differs ? 'diff' : ''}><th scope="row">{r.label}</th>
+                  <td>{a && a.length > 3 ? <StockDetails ids={a} /> : r.a}</td>
+                  <td>{b && b.length > 3 ? <StockDetails ids={b} /> : r.b}</td></tr>;
+              })}</tbody>
             </table>
           )}
           {s && !rows && (
@@ -56,7 +69,10 @@ export function InspectDialog() {
               {s.kind !== 'unknown' && (
                 <>
                   <li><b>{t('inspectFeatures')}</b></li>
-                  {featureRows(s, info?.family).map((f) => <li key={f.label}>{f.label}: {f.on ? <>{t('inspectYes')}{f.detail ? ` · ${f.detail}` : ''}</> : t('inspectNo')}</li>)}
+                  {featureRows(s, info?.family).map((f) => {
+                    const ids = f.label === t('navFilmEdge135') && s.filmEdge135Stocks;
+                    return <li key={f.label} className={ids ? 'inspect-film' : undefined}>{f.label}: {ids && ids.length > 3 ? <StockDetails ids={ids} /> : f.on ? <>{t('inspectYes')}{f.detail ? ` · ${f.detail}` : ''}</> : t('inspectNo')}</li>;
+                  })}
                   <li><b>{t('inspectRatios')}</b>: {s.ratios.length ? s.ratios.map((r) => `${r.name} (${r.ratio})`).join(' / ') : t('inspectNone')}</li>
                   <li><b>{t('inspectExtras')}</b>: {s.extraSlots.length ? s.extraSlots.map((x) => x.name).join(' / ') : t('inspectNone')}</li>
                   <li><b>{t('inspectPictures')}</b>: {s.shutdownPictures?.length ? s.shutdownPictures.map((p) => p.name).join(' / ') : t('inspectNone')}</li>

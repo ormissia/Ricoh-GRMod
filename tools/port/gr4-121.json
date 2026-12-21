@@ -15,6 +15,7 @@
     ".refdata",
     "out"
   ],
+  "preserve": ["tools/gr4v121/filmedge"],
   "rename": [
     [
       "fw/gr4v120/",

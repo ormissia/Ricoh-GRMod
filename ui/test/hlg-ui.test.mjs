@@ -3,6 +3,8 @@
 // HLG Photo UI store state, shared 20-slot limit, menu order integration, persistence, and build wiring.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as core from '@grmod/core';
+import { createElement } from 'react';
+import { renderToString } from 'react-dom/server';
 
 const mocks = vi.hoisted(() => ({
   files: new Map(),
@@ -23,6 +25,7 @@ const mocks = vi.hoisted(() => ({
     sidecar: vi.fn(),
   },
 }));
+vi.mock('react', async (orig) => { const r = await orig(); return { ...r, useSyncExternalStore: (sub, get, server) => r.useSyncExternalStore(sub, get, server ?? get) }; });
 vi.mock('../src/engine', () => ({ engine: mocks.engine, EngineError: class extends Error {} }));
 vi.mock('../src/host', () => ({ host: mocks.host, HostError: class extends Error {}, sha256Hex: async () => 'h', isAndroid: false, isMobile: false }));
 vi.mock('../src/pixels', () => ({ ensureIconFont: vi.fn(), textIcon: vi.fn(() => new Uint8Array(1)), imageIcon: vi.fn(() => new Uint8Array(1)) }));
@@ -40,6 +43,7 @@ const gr4Info = (version = '1.21') => ({
     dateStamp: true,
     monoUnlock: true,
     hdrGainMap: true,
+    filmEdge135: version === '1.21',
     hlgPhoto: true,
     wbPerLook: version !== '1.11',
     halationAll: version !== '1.11',
@@ -115,6 +119,137 @@ beforeEach(async () => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const flush = () => vi.advanceTimersByTimeAsync(500);
+const cameraStocks = ['ilford_hp5_plus_400', 'fujifilm_velvia_50', 'kodak_portra_400'];
+const grOrder = [8, 3, 1, 4, 5, 6, 7, 2];
+
+describe('Borders for the GR IV HDF', () => {
+  it('has a high-resolution layer with room for the same photo for every camera border', async () => {
+    const { FILMEDGE_CATALOG, grBorderNames } = await import('../src/film-edge');
+    const film = FILMEDGE_CATALOG.map(({ id }) => id);
+    const medium = FILMEDGE_CATALOG.filter(({ supports120 }) => supports120).map(({ id }) => id);
+    const gr = grBorderNames.map((_, i) => String(i + 1));
+    for (const [ids, { layers, width, height }] of [
+      [film, await import('../src/assets/border-layers/135')],
+      [medium, await import('../src/assets/border-layers/120')],
+      [gr, await import('../src/assets/border-layers/GR')],
+    ]) {
+      expect(Object.keys(layers)).toEqual(ids);
+      expect(width).toBeGreaterThanOrEqual(1280);
+      expect(width / height).toBe(3 / 2);
+      for (const [x, y, url] of Object.values(layers)) {
+        // The lossless WebP header stores the two canvas dimensions minus one in 14 bits each.
+        const bytes = Buffer.from(url.split(',')[1], 'base64');
+        expect(bytes.toString('ascii', 8, 16)).toBe('WEBPVP8L');
+        const dimensions = bytes.readUInt32LE(21);
+        expect((dimensions & 0x3fff) + 1).toBeGreaterThanOrEqual(x + width);
+        expect(((dimensions >>> 14) & 0x3fff) + 1).toBeGreaterThanOrEqual(y + height);
+      }
+    }
+  });
+
+  it('shows the border menu and its status on the HDF extras page', async () => {
+    const { ExtrasPage } = await import('../src/pages/features');
+    const html = () => renderToString(createElement(ExtrasPage));
+    const label = i18n.t('navFilmEdge135');
+    expect(html()).toContain(label);
+    expect(html()).toContain(i18n.t('filmEdgeEdit'));
+    expect(html()).toContain(`film-border-summary">${i18n.t('filmEdgeOff')}`);
+    store.setFilmEdge135(true);
+    expect(html()).toContain('film-border-summary">GR');
+    store.setFilmEdge135(true, cameraStocks);
+    expect(html()).toContain(i18n.t('filmEdgeOrder', { n: 3 }));
+    store.setModel('STANDARD');
+    expect(html()).not.toContain(label);
+  });
+
+  it('builds GR borders as the only change without requiring a stock', async () => {
+    expect(store.filmEdge135Offered()).toBe(true);
+    expect(store.filmEdge135On()).toBe(false);
+    store.setFilmEdge135(true);
+    expect(store.getState().filmEdge135Stocks).toEqual([]);
+    expect(store.extrasOn()).toBe(true);
+    const pending = store.outputFirmware({ kind: 'folder' });
+    await flush();
+    expect(store.getState().confirm.lines).toEqual([`${i18n.t('navFilmEdge135')} · GR`]);
+    store.answerConfirm(true);
+    await pending;
+    expect(mocks.engine.build.mock.calls[0][3]).toMatchObject({ filmEdge135: true, filmEdge135Stocks: [],
+      filmEdgeGrOrder: [1, 2, 3, 4, 5, 6, 7, 8] });
+  });
+
+  it('restores the ordered selection and builds it as the only change', async () => {
+    store.setFilmEdge135(true, [cameraStocks[0], cameraStocks[1], cameraStocks[0], 'unknown', cameraStocks[2]], grOrder);
+    await flush();
+    const project = JSON.parse(new TextDecoder().decode(mocks.files.get('project.json')));
+    mocks.files.set('project.json', new TextEncoder().encode(JSON.stringify({ ...project, filmEdgeGate: 2 })));
+    vi.resetModules();
+    store = await import('../src/store');
+    await store.init();
+    await store.adoptFirmware('fwdc248b.bin', '1.21', new Uint8Array([1]));
+    expect(store.filmEdge135On()).toBe(true);
+    expect(store.extrasOn()).toBe(true);
+    expect(store.getState().filmEdge135Stocks).toEqual(cameraStocks);
+    expect(store.getState().filmEdgeGrOrder).toEqual(grOrder);
+    expect(store.getState()).not.toHaveProperty('filmEdgeGate');
+    const pending = store.outputFirmware({ kind: 'folder' });
+    await flush();
+    expect(store.getState().confirm.lines).toEqual([`${i18n.t('navFilmEdge135')} · Ilford HP5 Plus 400 → Fujifilm Velvia 50 → Kodak Portra 400`]);
+    store.answerConfirm(true);
+    await pending;
+    const options = mocks.engine.build.mock.calls[0][3];
+    expect(options).toMatchObject({ filmEdge135: true, filmEdge135Stocks: cameraStocks, filmEdgeGrOrder: grOrder });
+    expect(options).not.toHaveProperty('filmEdgeGate');
+    expect(options.hdrGainMap).toBeUndefined();
+  });
+
+  it('keeps an HDF selection out of other models and firmware versions', async () => {
+    store.setFilmEdge135(true, cameraStocks);
+    store.setFilmEdge135(false);
+    expect(store.extrasOn()).toBe(false);
+    store.setFilmEdge135(true);
+    expect(store.getState().filmEdge135Stocks).toEqual(cameraStocks);
+    store.setModel('STANDARD');
+    expect(store.filmEdge135Offered()).toBe(false);
+    expect(store.filmEdge135On()).toBe(false);
+    store.setHdr(true);
+    const pending = store.outputFirmware({ kind: 'folder' });
+    await flush();
+    expect(store.getState().confirm.lines.some((line) => line.includes(i18n.t('navFilmEdge135')))).toBe(false);
+    store.answerConfirm(true);
+    await pending;
+    expect(mocks.engine.build.mock.calls[0][3].filmEdge135).toBeUndefined();
+    expect(mocks.engine.build.mock.calls[0][3].filmEdge135Stocks).toBeUndefined();
+    store.setModel('HDF');
+    expect(store.filmEdge135On()).toBe(true);
+    mocks.engine.open.mockResolvedValue(gr4Info('1.20'));
+    await store.adoptFirmware('fwdc248b.bin', '1.20', new Uint8Array([2]));
+    expect(store.filmEdge135Offered()).toBe(false);
+    expect(store.filmEdge135On()).toBe(false);
+  });
+
+  it('includes both HDR and SDR border support when both are selected', async () => {
+    store.setHdr(true);
+    store.setFilmEdge135(true, ['kodak_portra_400']);
+    const pending = store.outputFirmware({ kind: 'folder' });
+    await flush();
+    expect(store.getState().confirm.lines).toContain(`${i18n.t('navFilmEdge135')} · Kodak Portra 400`);
+    store.answerConfirm(true);
+    await pending;
+    expect(mocks.engine.build.mock.calls[0][3]).toMatchObject({ filmEdge135: true, filmEdge135Stocks: ['kodak_portra_400'], hdrGainMap: true });
+  });
+
+  it('summarizes all 121 stocks by count in confirmation while passing the complete order to the worker', async () => {
+    const { FILMEDGE_CATALOG } = await import('../src/film-edge');
+    const all = FILMEDGE_CATALOG.map(({ id }) => id).reverse();
+    store.setFilmEdge135(true, all);
+    const pending = store.outputFirmware({ kind: 'folder' });
+    await flush();
+    expect(store.getState().confirm.lines).toEqual([`${i18n.t('navFilmEdge135')} · ${i18n.t('filmEdgeOrder', { n: 121 })}`]);
+    store.answerConfirm(true);
+    await pending;
+    expect(mocks.engine.build.mock.calls[0][3].filmEdge135Stocks).toEqual(all);
+  });
+});
 
 describe('HLG Photo UI store & integration', () => {
   it('offers HLG Photo on GR IV colour models, defaults off, and adds the HLG look and slot cap when enabled', async () => {

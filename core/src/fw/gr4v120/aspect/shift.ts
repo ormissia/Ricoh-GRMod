@@ -56,6 +56,7 @@ import { FirmwareError } from '../../types';
 import { assembleWords, branchTarget, branchWord, movImmediate, movWord } from './arm';
 import { ICON_CATALOG, LANGUAGES, LOOKUP_BOUNDS, Patch, concat, expectWord, u16le, u32le, widenTextRows } from './build';
 import { LIST_SET_ITEM, TEXT_OFF, installTexts, listTable } from './datestamp-menu';
+import { appendAdjFunction, menuLookupTail } from './adjslots';
 import { SHIFT_CODE, SHIFT_CODE_LENGTH } from './shift-code';
 import { adr } from '../target';
 
@@ -108,31 +109,6 @@ const SET_FN = adr(0x5333fbd8); // (settings model, function): the Fn button's f
 const LIST_ITEM = adr(0x53593d64); // (list, index) -> item (the ADJ controller's list view)
 const ITEM_SET_TEXT = adr(0x535a1138); // (item, text number)
 
-const ADJ_TABLE = adr(0x53dc9dfc);
-const ADJ_RECORD = 0x5c;
-const ADJ_OFFICIAL_FUNCTIONS = 21;
-const CROP = 0x13;
-const H_ENTER = 0x00;
-const H_LEAVE = 0x08;
-const H_DRAW = 0x18;
-const H_IS_CURRENT = 0x20;
-const H_SET = 0x28;
-const H_COUNT = 0x30;
-/** Every MOVW / MOVT pair that loads the ADJ function table's address: [movw, movt, register] (as `exposure.ts`, `lamp.ts`). */
-const ADJ_TABLE_SITES: readonly (readonly [number, number, number])[] = [
-  [adr(0x531bd4c4), adr(0x531bd4d4), 4], [adr(0x531bee8c), adr(0x531bee94), 2], [adr(0x531bf028), adr(0x531bf030), 3], [adr(0x531bf0c4), adr(0x531bf0cc), 2],
-  [adr(0x531bf5c0), adr(0x531bf5c8), 2], [adr(0x531bffd4), adr(0x531bffdc), 2], [adr(0x531c0030), adr(0x531c0038), 2], [adr(0x531c0128), adr(0x531c0130), 2],
-  [adr(0x531c01b4), adr(0x531c01bc), 2], [adr(0x531c0240), adr(0x531c0248), 2], [adr(0x531c02e8), adr(0x531c02f0), 7], [adr(0x531c0434), adr(0x531c043c), 2],
-  [adr(0x531c05d4), adr(0x531c05dc), 2], [adr(0x531c06d0), adr(0x531c06e8), 4], [adr(0x531c09dc), adr(0x531c09e4), 6], [adr(0x531c0ae8), adr(0x531c0af0), 2],
-  [adr(0x531c0b94), adr(0x531c0b9c), 2], [adr(0x531c0bfc), adr(0x531c0c0c), 7], [adr(0x531c0cb8), adr(0x531c0cc8), 7], [adr(0x531c0e9c), adr(0x531c0ea4), 2],
-  [adr(0x531c1060), adr(0x531c1064), 3], [adr(0x531c1220), adr(0x531c1228), 2],
-];
-const ADJ_TABLE_END = adr(0x531bd600);
-const ADJ_NAME_OF = adr(0x5338f484); // (resources, function) -> text: cmp r1, #0 first
-const ADJ_ICON_OF = adr(0x53390e40); // (resources, function, variant) -> icon: cmp r1, #0 first
-const ADJ_LIST_LOW = adr(0x531dc834);
-const ADJ_LIST_HIGH = adr(0x531dc844);
-const ADJ_LIST_LENGTH = adr(0x531dc860);
 
 const FN_NAME_OF = adr(0x5338fbac); // (resources, function) -> text: cmp r1, #0 first
 const FN_ICON_OF = adr(0x533914bc); // (resources, function, variant) -> icon: cmp r1, #0 first
@@ -186,7 +162,7 @@ const hi = (v: number): number => v >>> 16;
 
 /** The ADJ lever function's number: after the camera's 21, exposure preview's and Constant Light's. */
 export function shiftAdjFunction(exposurePreview: boolean, constantLight: boolean): number {
-  return ADJ_OFFICIAL_FUNCTIONS + (exposurePreview ? 1 : 0) + (constantLight ? 1 : 0);
+  return 21 + (exposurePreview ? 1 : 0) + (constantLight ? 1 : 0);
 }
 
 /**
@@ -369,13 +345,6 @@ export function installShiftCore(patch: Patch): ShiftCode {
   return { code, ctx, loadCtx };
 }
 
-/** What the word at `at` (the entry of a lookup: `cmp r1, #0`, or an earlier addition's branch) goes on to. */
-function entryTail(patch: Patch, at: number): string {
-  const first = patch.word(at);
-  if (first === 0xe3510000) return `cmp r1, #0; b #${at + 4}`;
-  if (first >>> 24 === 0xea) return `b #${branchTarget(at, first)}`;
-  return fail('unexpected-layout', 'sensor shift: a lookup does not start as expected');
-}
 
 /**
  * The ADJ lever function (after every addition that changes the function table's records in place
@@ -383,22 +352,6 @@ function entryTail(patch: Patch, at: number): string {
  * `shiftAdjFunction`. Returns the table's new address.
  */
 export function installShiftAdj(patch: Patch, core: ShiftCode, fn: number): number {
-  const at = ADJ_TABLE_SITES.map(([low, high, r]) => {
-    const a = patch.word(low), b = patch.word(high);
-    if (a !== movWord(r, movImmediate(a)) || b !== movWord(r, movImmediate(b), true)) fail('unexpected-layout', 'ADJ function table site is not a MOVW/MOVT pair');
-    return (movImmediate(a) | (movImmediate(b) << 16)) >>> 0;
-  });
-  const old = at[0];
-  if (at.some((t) => t !== old)) fail('unexpected-layout', 'ADJ function table is not where it was expected');
-  const functions = (patch.word(ADJ_TABLE_END) - old) / ADJ_RECORD;
-  if (functions !== fn || !(fn >= ADJ_OFFICIAL_FUNCTIONS && fn <= ADJ_OFFICIAL_FUNCTIONS + 2) || (old === ADJ_TABLE) !== (fn === ADJ_OFFICIAL_FUNCTIONS)) fail('unexpected-layout', 'ADJ function table does not have the functions expected');
-  const crop = patch.read(old + CROP * ADJ_RECORD, ADJ_RECORD);
-  const cv = new DataView(crop.buffer);
-  if (cv.getUint32(0x10, true) !== adr(0x531bb654) || cv.getUint32(0x38, true) !== 0 || cv.getUint32(0x3c, true) !== adr(0x531bdf1c) || cv.getUint32(0x40, true) !== 0) fail('unexpected-layout', 'Crop record of the ADJ table is not as expected');
-  for (const off of [H_DRAW, H_IS_CURRENT, H_SET, H_COUNT]) if (cv.getUint32(off, true) === 0 || cv.getUint32(off + 4, true) !== 0) fail('unexpected-layout', 'Crop record of the ADJ table is not as expected');
-  for (const off of [H_ENTER, H_ENTER + 4, H_LEAVE, H_LEAVE + 4]) if (cv.getUint32(off, true) !== 0) fail('unexpected-layout', 'Crop record of the ADJ table is not as expected');
-
-  // --- Handlers (this = r0, value index = r1): into the module.
   const { loadCtx, code } = core;
   const enter = patch.append((a) => assembleWords(`mov r1, #6; ${loadCtx}; b #${code}`, a), 16);
   const leave = patch.append((a) => assembleWords(`mov r1, #7; ${loadCtx}; b #${code}`, a), 16);
@@ -406,51 +359,7 @@ export function installShiftAdj(patch: Patch, core: ShiftCode, fn: number): numb
   const current = patch.append((a) => assembleWords(`mov r2, r1; mov r1, #9; ${loadCtx}; b #${code}`, a), 16);
   const set = patch.append((a) => assembleWords(`mov r2, r1; mov r1, #10; ${loadCtx}; b #${code}`, a), 16);
   const count = patch.append((a) => assembleWords('mov r0, #2; bx lr', a), 16);
-  const record = crop.slice();
-  const rv = new DataView(record.buffer);
-  rv.setUint32(H_ENTER, enter, true);
-  rv.setUint32(H_LEAVE, leave, true);
-  rv.setUint32(H_DRAW, draw, true);
-  rv.setUint32(H_IS_CURRENT, current, true);
-  rv.setUint32(H_SET, set, true);
-  rv.setUint32(H_COUNT, count, true);
-  rv.setUint32(0x3c, 0, true); // no "disabled" check (Crop's would disable it with Crop)
-
-  // --- The table, copied with the record; every reference moved.
-  const table = patch.append(concat([patch.read(old, fn * ADJ_RECORD), record]), 16);
-  for (const [low, high, r] of ADJ_TABLE_SITES) {
-    patch.setWord(low, movWord(r, lo(table)), 'sensor shift: ADJ function table, low half');
-    patch.setWord(high, movWord(r, hi(table), true), 'sensor shift: ADJ function table, high half');
-  }
-  patch.setWord(ADJ_TABLE_END, table + (fn + 1) * ADJ_RECORD, 'sensor shift: end of the ADJ function table');
-
-  // --- Name and icon (before the camera's own cases, or an earlier addition's).
-  const nameTail = entryTail(patch, ADJ_NAME_OF);
-  const name = patch.append((a) => assembleWords(
-    `cmp r1, #${fn}; movweq r0, #${SHIFT_TEXT_IDS.name}; bxeq lr
-     ${nameTail}`, a), 16);
-  patch.setWord(ADJ_NAME_OF, branchWord(ADJ_NAME_OF, name), 'sensor shift: ADJ function name');
-  const iconTail = entryTail(patch, ADJ_ICON_OF);
-  const icon = patch.append((a) => assembleWords(
-    `cmp r1, #${fn}; bne other
-     cmp r2, #0; movne r0, #0; movweq r0, #${SHIFT_ICON_ID}; bx lr
-     other: ${iconTail}`, a), 16);
-  patch.setWord(ADJ_ICON_OF, branchWord(ADJ_ICON_OF, icon), 'sensor shift: ADJ function icon');
-
-  // --- ADJ Mode Setting: the functions offered, the new one last.
-  const listAt = (movImmediate(patch.word(ADJ_LIST_LOW)) | (movImmediate(patch.word(ADJ_LIST_HIGH)) << 16)) >>> 0;
-  expectWord(patch, ADJ_LIST_LOW, movWord(4, lo(listAt)));
-  expectWord(patch, ADJ_LIST_HIGH, movWord(4, hi(listAt), true));
-  const lengthWord = patch.word(ADJ_LIST_LENGTH);
-  if ((lengthWord & 0xffffff00) >>> 0 !== 0xe2846000) fail('unexpected-layout', 'ADJ function list length is not as expected');
-  const list = [...patch.read(listAt, lengthWord & 0xff)];
-  if (list.includes(fn) || list.some((f) => f >= fn)) fail('unexpected-layout', 'ADJ function list is not as expected');
-  list.push(fn);
-  const newList = patch.append(Uint8Array.from(list), 16);
-  patch.setWord(ADJ_LIST_LOW, movWord(4, lo(newList)), 'sensor shift: ADJ function list, low half');
-  patch.setWord(ADJ_LIST_HIGH, movWord(4, hi(newList), true), 'sensor shift: ADJ function list, high half');
-  patch.setWord(ADJ_LIST_LENGTH, 0xe2846000 | list.length, 'sensor shift: ADJ function list length');
-  return table;
+  return appendAdjFunction(patch, fn, { name: SHIFT_TEXT_IDS.name, icon: SHIFT_ICON_ID, enter, leave, draw, current, set, count });
 }
 
 /**
@@ -480,12 +389,12 @@ export function installShiftFn(patch: Patch, core: ShiftCode): void {
   }
 
   // --- Name and icon (before the camera's own cases, or Constant Light's).
-  const nameTail = entryTail(patch, FN_NAME_OF);
+  const nameTail = menuLookupTail(patch, FN_NAME_OF);
   const name = patch.append((a) => assembleWords(
     `cmp r1, #${FN_SHIFT}; movweq r0, #${SHIFT_TEXT_IDS.name}; bxeq lr
      ${nameTail}`, a), 16);
   patch.setWord(FN_NAME_OF, branchWord(FN_NAME_OF, name), 'sensor shift: Fn function name');
-  const iconTail = entryTail(patch, FN_ICON_OF);
+  const iconTail = menuLookupTail(patch, FN_ICON_OF);
   const icon = patch.append((a) => assembleWords(
     `cmp r1, #${FN_SHIFT}; bne other
      cmp r2, #0; movne r0, #0; movweq r0, #${SHIFT_ICON_ID}; bx lr

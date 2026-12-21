@@ -14,12 +14,13 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from elftools.elf.elffile import ELFFile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent.parent
 SRC = HERE / 'hdrgain.c'
 OUT = ROOT / 'core' / 'src' / 'fw' / 'gr4v121' / 'aspect' / 'hdrgain-code.ts'
-USE_ZIG = bool(os.environ.get('GRMOD_ZIG')) or not (shutil.which('clang') and shutil.which('ld.lld') and shutil.which('llvm-objcopy'))
+USE_ZIG = bool(os.environ.get('GRMOD_ZIG')) or not (shutil.which('clang') and shutil.which('ld.lld'))
 FLAGS = ['-mcpu=cortex_a9' if USE_ZIG else '-mcpu=cortex-a9', '-marm', '-mfloat-abi=soft', '-O2',
          '-ffreestanding', '-fno-builtin', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-nostdlib',
          '-fropi', '-frwpi', '-fno-jump-tables', '-fno-stack-protector', '-Wall', '-Wextra', '-Werror']
@@ -27,9 +28,9 @@ FLAGS = ['-mcpu=cortex_a9' if USE_ZIG else '-mcpu=cortex-a9', '-marm', '-mfloat-
 
 def tools():
     if not USE_ZIG:
-        return ['clang', '-target', 'armv7-none-eabi'], ['ld.lld'], ['llvm-objcopy']
+        return ['clang', '-target', 'armv7-none-eabi'], ['ld.lld']
     z = [sys.executable, '-m', 'ziglang']
-    return z + ['cc', '-target', 'arm-freestanding-eabi'], z + ['ld.lld'], z + ['objcopy']
+    return z + ['cc', '-target', 'arm-freestanding-eabi'], z + ['ld.lld']
 
 
 def run(cmd):
@@ -39,30 +40,28 @@ def run(cmd):
     return r.stdout
 
 
-def build(cc, ld, objcopy, tmp, origin):
+def build(cc, ld, tmp, origin):
     obj = tmp / 'hg.o'
     run(cc + FLAGS + ['-c', SRC, '-o', obj])
     elf = tmp / f'hg_{origin:x}.elf'
     run(ld + [f'-Ttext=0x{origin:x}', '--entry=hdrgain', '-o', elf, obj])
-    out = tmp / f'hg_{origin:x}.bin'
-    run(objcopy + ['-O', 'binary', '-j', '.text', elf, out])
-    sections = run(['readelf', '-S', '-W', elf])
-    for name in ('.data', '.bss', '.rodata', '.got'):
-        if f' {name} ' in sections or f' {name}.' in sections:
-            sys.exit(f'module has a {name} section')
-    symbols = run(['readelf', '-s', '-W', elf])
-    entry = [l for l in symbols.splitlines() if l.strip().endswith(' hdrgain')]
-    if not entry or int(entry[0].split()[1], 16) != origin:
-        sys.exit('hdrgain is not at the start of .text')
-    return out.read_bytes(), elf
+    with elf.open('rb') as source:
+        image = ELFFile(source)
+        for section in image.iter_sections():
+            if (section.name + '.').startswith(('.data.', '.bss.', '.rodata.', '.got.')):
+                sys.exit(f'module has a {section.name} section')
+        text = image.get_section_by_name('.text')
+        if image.header['e_entry'] != origin or text['sh_addr'] != origin:
+            sys.exit('hdrgain is not at the start of .text')
+        return text.data(), elf
 
 
 def main():
-    cc, ld, objcopy = tools()
+    cc, ld = tools()
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
-        a, elf = build(cc, ld, objcopy, tmp, 0x10000)
-        b, _ = build(cc, ld, objcopy, tmp, 0x54430000)
+        a, elf = build(cc, ld, tmp, 0x10000)
+        b, _ = build(cc, ld, tmp, 0x54430000)
         (HERE / 'build').mkdir(exist_ok=True)
         shutil.copy(elf, HERE / 'build' / 'hdrgain.elf')
     if a != b:

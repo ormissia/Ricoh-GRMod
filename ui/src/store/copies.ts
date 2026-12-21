@@ -5,6 +5,7 @@ import { engine, EngineError } from '../engine';
 import { host, sha256Hex } from '../host';
 import type { ParkedEntry } from '../host';
 import { t } from '../i18n';
+import { filmEdgeLabel } from '../film-edge';
 import { CopySource, State, ask, askOfficial, fail, newFirmwareWarning, set, state, toast } from './core';
 import { gridText, softText } from './features';
 import { toneLabel } from './ratios';
@@ -163,6 +164,7 @@ export function describeCopy(summary: FirmwareSummary, s: State = state): string
   if (summary.monoUnlock) lines.push(t(state.info?.family === 'gr3x' ? 'gr3xReplicaLine' : 'monoLine'));
   if (summary.directFlash) lines.push(t('flashLine'));
   if (summary.hdrGainMap) lines.push(t('hdrLine'));
+  if (summary.filmEdge135) lines.push(filmEdgeLabel(summary.filmEdge135Stocks));
   if (summary.hlgPhoto) lines.push(t('hlgLine'));
   if (summary.exposurePreview) lines.push(t(summary.directFlash ? 'previewLine' : 'previewLineNoFlash'));
   if (summary.shadowLearn) lines.push(t('shadowLine'));

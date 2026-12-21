@@ -188,7 +188,7 @@ function band(n: number, colour: number | null): string {
  * `get` maps an identity to its geometry row ({fx num, fx den, fy num, fy den, ...}) or 0; `scale` is r0 * r1 / r2
  * (both code of the ratios' Program). The checks read the image as it is now, after the other hooks.
  */
-export function installRatioShade(geometry: Program, get: number, scale: number, tone: ShadeTone | ShadeSetting = 'dark'): void {
+export function installRatioShade(geometry: Program, get: number, scale: number, tone: ShadeTone | ShadeSetting = 'dark', borderOnLcd = 0): void {
   const p = new Program(geometry.patch);
   const word = (at: number): number => p.sourceWord(at);
   const setting = typeof tone === 'object' ? tone : null;
@@ -232,8 +232,12 @@ export function installRatioShade(geometry: Program, get: number, scale: number,
   // Stack: [sp..+31] the fill's arguments, [sp+32..+47] the saved frame, [sp+48] the geometry row,
   // [sp+52] the colour chosen in the camera.
   const colours = setting ? p.blob(Uint8Array.from(setting.colours)) : 0;
+  const checkBorder = borderOnLcd
+    ? `movw ip,#${borderOnLcd & 65535};movt ip,#${borderOnLcd >>> 16};ldr ip,[ip];cmp ip,#0;mov r0,#0;beq border_ready;mov lr,pc;bx ip;border_ready:cmp r0,#0;`
+    : '';
   let d = 'push {r3-r11,lr};sub sp,sp,#56;mov r4,r0;mov r5,r1;';
   d += `ldrb r0,[r4,#${MARK}];tst r0,#1;beq native;bl #${selected};movs r7,r0;beq native;str r7,[sp,#48];`;
+  if (checkBorder) d += checkBorder + 'bne lines;';
   if (setting) {
     d += `movw r0,#${setting.byte & 0xffff};movt r0,#${setting.byte >>> 16};ldrb r0,[r0];${setting.shift ? `mov r0,r0,lsr #${setting.shift};` : ''}and r0,r0,#${setting.mask};`;
     d += `movw r1,#${colours & 0xffff};movt r1,#${colours >>> 16};ldrb r0,[r1,r0];str r0,[sp,#52];cmp r0,#0;beq lines;`;
@@ -375,6 +379,7 @@ export function installRatioShade(geometry: Program, get: number, scale: number,
   r += `ldr r0,[r6];movw r1,#${GRID_VTABLE & 0xffff};movt r1,#${GRID_VTABLE >>> 16};cmp r0,r1;bne out;`;
   r += `ldrb r0,[r6,#${VISIBLE}];cmp r0,#0;beq out;ldrb r0,[r6,#${MARK}];tst r0,#1;beq out;`;
   r += `ldr r5,[r4,#${ROOT_SURFACE}];cmp r5,#0;beq out;bl #${selected};movs r7,r0;beq out;`;
+  if (checkBorder) r += checkBorder + 'bne out;';
   if (setting) {
     r += `movw r0,#${setting.byte & 0xffff};movt r0,#${setting.byte >>> 16};ldrb r0,[r0];${setting.shift ? `mov r0,r0,lsr #${setting.shift};` : ''}and r0,r0,#${setting.mask};`;
     r += `movw r1,#${colours & 0xffff};movt r1,#${colours >>> 16};ldrb r0,[r1,r0];cmp r0,#0;beq out;`;

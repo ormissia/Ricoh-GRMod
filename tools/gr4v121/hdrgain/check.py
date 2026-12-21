@@ -279,7 +279,7 @@ def picture(m, at, y, kind=1, packed=False):
     return cp + stride * h
 
 
-def run_execute(m, y, stream, stream_at=STREAM, desc_slot=0x4C, packed=False):
+def run_execute(m, y, stream, stream_at=STREAM, desc_slot=0x4C, packed=False, shot=0):
     """Execute on a configuration with the photo's picture and main stream."""
     cfg, msg, desc = DATA + 0x1000, DATA + 0x2000, DATA + 0x3000
     m.uc.mem_write(cfg, b'\0' * 0x100)
@@ -290,6 +290,7 @@ def run_execute(m, y, stream, stream_at=STREAM, desc_slot=0x4C, packed=False):
     pv_end = picture(m, pv, pv_y)
     th = (pv_end + 0x1000) & ~0xFFF
     picture(m, th, np.full((120, 160), 100, np.uint8))
+    m.w32(cfg + 0x34, shot)
     m.w32(cfg + 0x3C, PLANES)
     m.w32(cfg + 0x40, pv)
     m.w32(cfg + 0x44, th)
@@ -311,6 +312,49 @@ def run_execute(m, y, stream, stream_at=STREAM, desc_slot=0x4C, packed=False):
     r = m.call(JPEG_EXECUTE, DATA + 0x5000, msg, 0x2222, 0x3333)
     check(r == 0x0E5EC0DE, 'Execute\'s return value not kept')
     check(m.execute_calls == 1, 'Execute body not run exactly once')
+
+
+def check_highlight_transition(rtos, tables, ctx):
+    """A shallow notch in a bright lamp's RAW ramp should not draw a dark stripe in HDR."""
+    m = Machine(rtos, tables)
+    w, h = 640, 164
+    recipe, params, info, shot, getter = (DATA + n for n in (0x10000, 0x15000, 0x15100, 0x20000, 0x70000))
+    bayer, stride = PLANES + 0x03000000, 6304
+    for off, value in [(0x5c, params), (0x60, bayer), (0x29c, info), (0x358, bayer),
+                       (0x3bc, 2 * stride * 4210), (0x4688, shot)]:
+        m.w32(recipe + off, value)
+    m.w32(params + 0x0c, 1)
+    m.w32(info + 0x20, stride | 4210 << 16)
+    m.uc.mem_write(shot + 0xb12, struct.pack('<H', 14))
+    m.w32(shot + 0x38bf4, 16380)
+    m.uc.mem_write(getter, struct.pack('<I', 0xe12fff1e))  # bx lr
+
+    def dimensions(uc, *_):
+        uc.mem_write(uc.reg_read(UC_ARM_REG_R1), struct.pack('<H', w))
+        uc.mem_write(uc.reg_read(UC_ARM_REG_R2), struct.pack('<H', h))
+
+    m.uc.hook_add(UC_HOOK_CODE, dimensions, begin=getter, end=getter)
+    knots = [0, 18, 24, 28, 29, 30, 32, 36, 79]
+    light = np.interp(np.arange(w // 8), knots, [60, 110, 156, 185, 157, 185, 211, 250, 250])
+    row = np.repeat(np.rint(light * (16380 / 255)).astype('<u2'), 8).tobytes()
+    origin = bayer + 2 * ((58 + (4128 - h) // 2) * stride + 54 + (6192 - w) // 2)
+    for y in range(h):
+        m.uc.mem_write(origin + y * stride * 2, row)
+    m.call(m.module, ctx, 5, recipe, getter)
+    base = np.full((h, w), 224, dtype=np.uint8)
+    base[:, -96:] = 64  # A dark silhouette against the light.
+    encoded = io.BytesIO()
+    Image.fromarray(base).save(encoded, 'JPEG')
+    jpeg = encoded.getvalue()
+    run_execute(m, base, jpeg[jpeg.index(b'\xff\xdb'):], shot=shot)
+    entry = m.state() + 16
+    check(m.r32(entry) == 1, 'no gain map for the RAW lamp ramp')
+    gain = bytes(m.uc.mem_read(m.r32(entry + 16), m.r32(entry + 20)))
+    decoded = np.asarray(Image.open(io.BytesIO(gain)), dtype=int)
+    ramp = decoded[h // 8, 48:67]
+    dip = int(np.max(np.maximum.accumulate(ramp) - ramp))
+    check(dip <= 18, f'RAW highlight ramp has a {dip}-code dark stripe')
+    check(decoded[h // 8, 96] >= 250 and decoded[:, -18:].max() == 0, 'lost lamp peak or lifted dark silhouette')
 
 
 def write_file(m, header, stream, stream_at=STREAM, segmented=False):
@@ -518,6 +562,7 @@ def main():
     t['diag'] = bool(struct.unpack('<I', rtos[ctx + 19 * 4:ctx + 20 * 4])[0] & 1)
     t['counters'] = struct.unpack('<I', rtos[ctx + 21 * 4:ctx + 22 * 4])[0]
     check(bool(t['counters']) == t['diag'], 'counters word only in diagnostic builds')
+    check_highlight_transition(rtos, t, BASE + ctx)
     m = Machine(rtos, t)
     m.counters = t['counters']
     stub_range = None
@@ -626,8 +671,9 @@ def main():
     bad[3] = 0xDB
     data = write_file(m, bytes(bad), stream)
     check(plain_or_tail(data, bytes(bad) + stream, t['diag'], 2), 'odd header: the camera\'s file')
-    data = write_file(m, header, stream[:8000] + b'\xff\xd9')
-    check(plain_or_tail(data, header + stream[:8000] + b'\xff\xd9', t['diag'], 3), 'short stream: the camera\'s file')
+    short = stream[:32] + b'\xff\xd9'
+    data = write_file(m, header, short)
+    check(plain_or_tail(data, header + short, t['diag'], 3), 'short stream: the camera\'s file')
     # the layout 065..073 assumed (header to APP7's end, stream from DQT): still a valid file
     oh, os_ = split_dqt(open(photos[0], 'rb').read())
     y0 = np.asarray(Image.open(photos[0]).convert('YCbCr'), np.uint8)[..., 0].copy()
