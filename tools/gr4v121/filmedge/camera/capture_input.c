@@ -206,27 +206,12 @@ static int publish_review_preview(const Gr135CaptureServices *s, const Gr135Shot
     return published;
 }
 
-uintptr_t gr135_capture_encode(const Gr135CaptureServices *s, const Gr135ShotPlan *p, void *encoder,
-                               const Gr135JpegArgs *args, Gr135EncodedPhoto *result) {
-    Gr135JpegConfig *cfg = args->config;
-    *result = (Gr135EncodedPhoto){0};
-    if (!p || !p->shot || cfg->shot != p->shot)
-        return s->execute(encoder, args);
-    if (!output_partition(cfg, p)) {
-        Gr135ShotPlan original = *p;
-        original.target = original.original_target;
-        original.capacity = original.original_capacity;
-        if (p->recipe && p->jpeg_base && p->original_required && p->original_required <= p->jpeg_bytes &&
-            s->restore_original_layout &&
-            s->restore_original_layout(s->restore_context, p->recipe, p->shot, p->jpeg_base) &&
-            output_partition(cfg, &original))
-            return s->execute(encoder, args);
-        __atomic_store_n(&result->state, GR135_NATIVE_LAYOUT_UNAVAILABLE, __ATOMIC_RELEASE);
-        return 0;
-    }
+void gr135_capture_prepare(Gr135Submission *pending, Gr135JpegPicture **pictures) {
+    Gr135JpegConfig *cfg = &pending->config;
+    const Gr135CaptureServices *s = pending->services;
+    const Gr135ShotPlan *p = pending->plan;
     GrFrame422 source[3], framed;
-    Gr135JpegPicture main;
-    FilmRect active[3];
+    FilmRect *active = pending->active;
     Film135 film = {0};
     void *pool = NULL;
     uint8_t *base = NULL;
@@ -246,8 +231,8 @@ uintptr_t gr135_capture_encode(const Gr135CaptureServices *s, const Gr135ShotPla
             sync_frame(s, source);
             if (s->preview_ready)
                 review_ready = publish_review_preview(s, p, source, base, (uint32_t)total);
-            main = *cfg->pictures[0];
-            fill_picture(&main, &framed, base, p->width, p->height);
+            pending->main = *cfg->pictures[0];
+            fill_picture(&pending->main, &framed, base, p->width, p->height);
             active[0] = (FilmRect){0, 0, p->width, p->height};
             int drawn = p->gr_style ? gr_border_draw(p->gr_style, &border, &p->exposure, source, &framed)
                                     : gr135_frame422(&film, source, &framed, p->gate);
@@ -278,39 +263,66 @@ uintptr_t gr135_capture_encode(const Gr135CaptureServices *s, const Gr135ShotPla
             o->target = p->original_target;
             o->capacity = p->original_capacity;
         }
-        return s->execute(encoder, args);
+        return;
     }
-    Gr135JpegConfig local = *cfg;
+    pending->pool = pool;
+    pending->review_ready = review_ready;
+    /* Execute already copied the pointers. The task reads its copy, HDR reads the config. */
+    pictures[0] = cfg->pictures[0] = &pending->main;
+}
+
+uintptr_t gr135_capture_encode(const Gr135CaptureServices *s, const Gr135ShotPlan *p, void *encoder,
+                               const Gr135JpegArgs *args, Gr135EncodedPhoto *result) {
+    Gr135JpegConfig *cfg = args->config;
+    *result = (Gr135EncodedPhoto){0};
+    if (!p || !p->shot || cfg->shot != p->shot)
+        return s->execute(encoder, args);
+    if (!output_partition(cfg, p)) {
+        Gr135ShotPlan original = *p;
+        original.target = original.original_target;
+        original.capacity = original.original_capacity;
+        if (p->recipe && p->jpeg_base && p->original_required && p->original_required <= p->jpeg_bytes &&
+            s->restore_original_layout &&
+            s->restore_original_layout(s->restore_context, p->recipe, p->shot, p->jpeg_base) &&
+            output_partition(cfg, &original))
+            return s->execute(encoder, args);
+        __atomic_store_n(&result->state, GR135_NATIVE_LAYOUT_UNAVAILABLE, __ATOMIC_RELEASE);
+        return 0;
+    }
+    Gr135Submission pending = {.config = *cfg, .services = s, .plan = p};
+    Gr135JpegConfig *local = &pending.config;
     Gr135JpegArgs call = *args;
-    call.config = &local;
-    local.pictures[0] = &main;
+    call.config = local;
     Gr135Bytes reserved[3];
     for (int i = 0; i < 3; ++i) {
-        reserved[i] = (Gr135Bytes){local.outputs[i]->data, local.outputs[i]->capacity};
+        reserved[i] = (Gr135Bytes){local->outputs[i]->data, local->outputs[i]->capacity};
     }
-    __atomic_store_n(&result->submitting, &local, __ATOMIC_RELEASE);
+    __atomic_store_n(&result->submitting, &pending, __ATOMIC_RELEASE);
     uintptr_t native_result = s->execute(encoder, &call);
     __atomic_store_n(&result->submitting, NULL, __ATOMIC_RELEASE);
+    if (!pending.pool)
+        return native_result;
     int complete = 1;
     for (int i = 0; i < 3; ++i)
-        complete &= completed(s, local.outputs[i], reserved[i], local.pictures[i]->width, local.pictures[i]->height);
+        complete &= completed(s, local->outputs[i], reserved[i], local->pictures[i]->width, local->pictures[i]->height);
     if (complete) {
-        identify_framed_thumbnail(s, local.outputs[2], p);
+        identify_framed_thumbnail(s, local->outputs[2], p);
         for (int i = 0; i < 3; ++i) {
-            FilmRect r = active[i];
-            result->streams[i] = (Gr135Bytes){local.outputs[i]->data, local.outputs[i]->actual};
+            FilmRect r = pending.active[i];
+            result->streams[i] = (Gr135Bytes){local->outputs[i]->data, local->outputs[i]->actual};
             result->images[i] =
-                (Gr135ImageGeometry){local.pictures[i]->width, local.pictures[i]->height, r.x, r.y, r.width, r.height};
+                (Gr135ImageGeometry){local->pictures[i]->width, local->pictures[i]->height, r.x, r.y, r.width, r.height};
         }
         result->shot = cfg->shot;
         __atomic_store_n(&result->state, GR135_FRAMED, __ATOMIC_RELEASE);
     } else {
         __atomic_store_n(&result->state, GR135_NATIVE_INCOMPLETE, __ATOMIC_RELEASE);
     }
-    s->release(pool, base);
+    s->release(pending.pool, pending.main.y);
     /* Pool pressure can prevent the independent screen copy until the main canvas is freed. */
-    if (complete && !review_ready && s->preview_ready)
-        s->preview_ready(s->restore_context, source + 1, active[1]);
+    GrFrame422 preview;
+    if (complete && !pending.review_ready && s->preview_ready && native_view(local->pictures[1], &preview))
+        s->preview_ready(s->restore_context, &preview, pending.active[1]);
     return native_result;
 }
 

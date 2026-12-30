@@ -80,6 +80,21 @@ export function installFilmCaptureOwner(patch: Patch, ctx: number, module: numbe
     expectWord(patch, address, branchWord(address, original, 14, true));
     patch.setWord(address, branchWord(address, replacement, 14, true), name);
   };
+  // Execute has copied pictures[] into its stack packet by now. r4 still holds
+  // the config, and [r1 + 8] points at the packet's first picture slot.
+  const submit = 0x53905bd4;
+  expectWord(patch, 0x53728878, 0xe5914008);
+  expectWord(patch, 0x53728950, 0xe5832a04);
+  const submitCall = patch.append(at => assembleWords(`
+    push {r0-r3, ip, lr}
+    mov r2, r4
+    ldr r3, [r1, #8]
+    mov r1, #51
+    ${context}
+    bl #${module}
+    pop {r0-r3, ip, lr}
+    b #${submit}`, at), 16);
+  call(0x53728974, submit, submitCall, 'Render the film border before JPEG task submission');
   const budgetCall = patch.append(at => assembleWords(`
     mov r2, r0
     mov r1, #20

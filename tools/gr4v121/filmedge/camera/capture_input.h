@@ -92,6 +92,19 @@ typedef struct {
     void *restore_context;
 } Gr135CaptureServices;
 
+/* Owned by the Execute wrapper, including while the queued encoder and HDR use the canvas. */
+typedef struct {
+    Gr135JpegConfig config;
+    const Gr135CaptureServices *services;
+    const Gr135ShotPlan *plan;
+    Gr135JpegPicture main;
+    FilmRect active[3];
+    void *pool;
+    int review_ready;
+} Gr135Submission;
+
+void gr135_capture_prepare(Gr135Submission *submission, Gr135JpegPicture **pictures);
+
 typedef struct {
     uint32_t width, height, x, y, active_width, active_height;
 } Gr135ImageGeometry;
@@ -105,7 +118,7 @@ typedef enum {
 typedef struct {
     Gr135EncodeState state;
     const void *shot;
-    const Gr135JpegConfig *volatile submitting;
+    Gr135Submission *volatile submitting;
     Gr135Bytes streams[3];
     Gr135ImageGeometry images[3];
 } Gr135EncodedPhoto;

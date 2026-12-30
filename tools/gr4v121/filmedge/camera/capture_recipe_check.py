@@ -194,6 +194,7 @@ def check(rtos):
     cam.call(module, context, 1, 0, 0, count=200000)
     assert cam.r32(cam.r32(context + 12))
     saw_capture = []
+    submissions = []
     key_reads = []
     store_keys = []
     def enter(uc, address, size, user):
@@ -201,18 +202,30 @@ def check(rtos):
         if op == 4:
             assert cam.r32(uc.reg_read(UC_ARM_REG_R3) + 8) == jpeg_config
             saw_capture.append(True)
+        elif op == 51:
+            assert uc.reg_read(UC_ARM_REG_R2) == jpeg_config
+            submissions.append(uc.reg_read(UC_ARM_REG_R3))
         elif op == 23:
             store_keys.append((uc.reg_read(UC_ARM_REG_R3), uc.reg_read(UC_ARM_REG_R2)))
     cam.mu.hook_add(UC_HOOK_CODE, enter, begin=module, end=module)
     def observe(uc, access, address, size, value, user):
-        if saw_capture:
+        if saw_capture and not submissions:
             key_reads.append((address - jpeg_config, cam.r32(address)))
     cam.mu.hook_add(UC_HOOK_MEM_READ, observe, begin=jpeg_config + 0x30, end=jpeg_config + 0x37)
-    body = cam.r32(context + 37 * 4)
-    stop = cam.mu.hook_add(UC_HOOK_CODE, lambda uc, *_: uc.emu_stop(), begin=body, end=body)
+    # Execute builds the real packet. Stub the queue lookup and event reset, then
+    # stop at the native submit call and verify the unowned shot passed through.
+    queue = sim.OBJ + 0x3701000
+    cam.w32(queue + 4, queue)
+    lookup = cam.mu.hook_add(UC_HOOK_CODE, lambda *_: cam._ret(queue), begin=0x538ac53c, end=0x538ac53c)
+    reset = cam.mu.hook_add(UC_HOOK_CODE, lambda *_: cam._ret(0), begin=0x53903c80, end=0x53903c80)
+    stop = cam.mu.hook_add(UC_HOOK_CODE, lambda uc, *_: uc.emu_stop(), begin=0x53905bd4, end=0x53905bd4)
     cam.call(0x53728860, recipe.process, jpeg_message, count=250000)
-    assert cam.reg(sim.UC_ARM_REG_PC) == body and saw_capture == [True]
-    cam.mu.hook_del(stop)
+    assert cam.reg(sim.UC_ARM_REG_PC) == 0x53905bd4 and saw_capture == [True]
+    assert cam.reg(UC_ARM_REG_R0) == queue + 8 and cam.reg(UC_ARM_REG_R1) == recipe.process + 0x89fc
+    assert submissions == [cam.r32(cam.reg(UC_ARM_REG_R1) + 8)]
+    assert cam.rb(submissions[0], 32) == cam.rb(jpeg_config + 0x3c, 32)
+    for hook in (lookup, reset, stop):
+        cam.mu.hook_del(hook)
     store_message = recipe.module(8)['post'][1]
     store_config = cam.r32(store_message + 8)
     assert cam.r32(store_config + 0x34) == photo

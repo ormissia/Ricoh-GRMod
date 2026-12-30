@@ -82,6 +82,7 @@ enum {
     OP_PLAY_RETRY_INDEX = 48,
     OP_PLAY_SKIP_FOLLOWUP = 49,
     OP_LIVE_GATE_INSET = 50,
+    OP_SUBMIT = 51,
 };
 
 _Static_assert(offsetof(Gr135CaptureContext, stocks) == sizeof(struct ctx), "HDR context prefix");
@@ -227,6 +228,12 @@ __attribute__((section(".text.film_entry"))) uint32_t gr135_writer(const Gr135Ca
     switch (op) {
     case OP_CAPTURE:
         return capture(k, state, (void *)a, (const Gr135JpegArgs *)b);
+    case OP_SUBMIT: {
+        Gr135Submission *pending = gr135_capture_submission(bridge, (const Gr135JpegConfig *)a);
+        if (pending)
+            gr135_capture_prepare(pending, (Gr135JpegPicture **)b);
+        return 0;
+    }
     case OP_MAXIMUM:
         return bridge ? gr135_capture_maximum(bridge, &k->budget, (void *)a, (const void *)b, (void *)c)
                       : k->budget.ordinary_maximum((void *)a, (const void *)b);
@@ -303,13 +310,12 @@ __attribute__((section(".text.film_entry"))) uint32_t gr135_writer(const Gr135Ca
         return gr135_playback_commit(play, cache, review->self, (uintptr_t)review->second, review->third,
                                       review->fourth);
     case OP_POST: {
-        const Gr135JpegConfig *cfg = (const Gr135JpegConfig *)a;
-        Gr135CaptureOwner *owner = bridge ? gr135_capture_owner(bridge, cfg) : NULL;
+        Gr135Submission *pending = gr135_capture_submission(bridge, (const Gr135JpegConfig *)a);
         b = 0;
-        if (owner && __atomic_load_n(&owner->encoded.submitting, __ATOMIC_ACQUIRE) == cfg) {
-            FilmRect photo = owner->plan.photo, art = owner->plan.artwork;
+        if (pending && pending->pool) {
+            FilmRect photo = pending->plan->photo, art = pending->plan->artwork;
             area = (struct frame_area){photo.x, photo.y, photo.width, photo.height,
-                                       art.x, art.y, art.width, art.height, owner->plan.gate};
+                                       art.x, art.y, art.width, art.height, pending->plan->gate};
             b = (uintptr_t)&area;
         }
         break;

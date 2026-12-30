@@ -177,7 +177,7 @@ describe.skipIf(!existsSync(stockPath))('GR IV HDF 1.21 film borders', () => {
     expect(rtos.readUInt32LE(pipe1 - 0x53000000) !== branchWord(pipe1, 0x537341bc, 14, true)).toBe(hdrGainMap);
     // Check the native capture, Store and playback calls in the exported RTOS.
     for (const [site, original] of [
-      [0x537375a0, 0x5373737c], [0x53732180, 0x53730ee0], [0x538208b4, 0x53820330],
+      [0x53728974, 0x53905bd4], [0x537375a0, 0x5373737c], [0x53732180, 0x53730ee0], [0x538208b4, 0x53820330],
       [0x536c7c00, 0x536c6f18], [0x536c6e94, 0x536c6810], [0x537036e4, 0x5370a244],
     ]) {
       const instruction = rtos.readUInt32LE(site - 0x53000000);

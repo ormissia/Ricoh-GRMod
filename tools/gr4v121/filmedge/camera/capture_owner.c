@@ -121,6 +121,14 @@ Gr135CaptureOwner *gr135_capture_owner(Gr135Bridge *b, const Gr135JpegConfig *cf
     o->plan.jpeg_bytes = n->recipe_size(r, 4);
     return o;
 }
+Gr135Submission *gr135_capture_submission(Gr135Bridge *b, const Gr135JpegConfig *cfg) {
+    Gr135CaptureOwner *o = b && cfg ? find(b, cfg->shot) : NULL;
+    if (!o)
+        return NULL;
+    Gr135Submission *pending = __atomic_load_n(&o->encoded.submitting, __ATOMIC_ACQUIRE);
+    return pending && &pending->config == cfg ? pending : NULL;
+}
+
 int gr135_capture_restore(Gr135Bridge *b, const Gr135NativeBudget *n, void *recipe, const void *shot,
                           const uint8_t *base) {
     Gr135CaptureOwner *o = projected(b, shot, recipe);

@@ -20,6 +20,8 @@ REGS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)
 CODE, STOP, CONTEXT, QUEUE, SCREEN, DISPLAY = 0x100000, 0x180000, 0x200000, 0x202000, 0x203000, 0x204000
 STORE, COMMAND, SHOT, RECIPE, CONFIG, ARGS, JPEG = 0x220000, 0x221000, 0x300000, 0x410000, 0x420000, 0x421000, 0x500000
 DISPLAY_READY = 0x539228fc
+PACKET = CONFIG + 0x200
+SUBMIT_RETURN = 0x53000100
 
 
 class Camera:
@@ -30,6 +32,7 @@ class Camera:
         u.mem_write(CODE, module)
         u.hook_add(UC_HOOK_CODE, self.native, None, 0x53000000, 0x53ffffff)
         self.heap = 0x900000
+        self.canvas = None
         self.events, self.messages, self.frames = [], [], []
         self.interrupt = self.low_memory = self.index_missing = False
         self.services = {
@@ -85,12 +88,34 @@ class Camera:
                 result = self.alloc(a)
             elif slot == 35:
                 result = 0 if self.low_memory and b > 2_000_000 else self.alloc(b)
+                if b > 2_000_000:
+                    assert self.read(PACKET) == self.read(CONFIG + 0x3c)
+                    self.canvas = result
+            elif slot == 36 and b == self.canvas:
+                assert self.events[-1] == "encode"
+                self.canvas = None
             elif slot == 37:
+                # Execute copies the descriptor pointers before the submission hook runs.
+                self.cfg = self.read(b + 8)
+                assert self.read(self.cfg + 0x3c) == self.read(CONFIG + 0x3c)
+                u.mem_write(PACKET, bytes(u.mem_read(self.cfg + 0x3c, 32)))
+                self.execute_return = u.reg_read(UC_ARM_REG_LR)
+                u.reg_write(UC_ARM_REG_LR, SUBMIT_RETURN)
+                for reg, value in zip(REGS, (CONTEXT, 51, self.cfg, PACKET)):
+                    u.reg_write(reg, value)
+                u.reg_write(UC_ARM_REG_PC, CODE)
+                return
+            elif pc == SUBMIT_RETURN:
+                u.reg_write(UC_ARM_REG_LR, self.execute_return)
+                assert self.read(PACKET) == self.read(self.cfg + 0x3c)
+                assert self.read(self.read(PACKET) + 4) == (self.canvas or self.read(self.read(CONFIG + 0x3c) + 4))
+                assert u.mem_read(PACKET + 4, 28) == u.mem_read(CONFIG + 0x40, 28)
                 self.events.append("encode")
-                cfg = self.read(b + 8)
                 for i in range(3):
-                    pic, out = (self.read(cfg + offset + 4*i) for offset in (0x3c, 0x4c))
+                    pic, out = (self.read(PACKET + offset + 4*i) for offset in (0, 0x10))
                     w, h = struct.unpack("<2H", u.mem_read(pic + 0x10, 4))
+                    if not i:
+                        assert (w, h) == ((1920, 1280) if self.low_memory else (1984, 1680))
                     # Return a SOF with the actual input dimensions, no image compression.
                     header = bytes.fromhex("ffd8ffc0000b08") + struct.pack(">HH", h, w)
                     stream = header + bytes.fromhex("01011100ffda0008000000000000abcdffd9")
@@ -181,6 +206,7 @@ class Camera:
 
     def encode(self):
         assert self.call(4, 0, ARGS) == 1
+        assert not self.canvas
 
 
 def check(module):

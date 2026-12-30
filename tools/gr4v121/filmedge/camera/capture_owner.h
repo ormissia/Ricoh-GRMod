@@ -44,6 +44,7 @@ uint32_t gr135_capture_maximum(Gr135Bridge *b, const Gr135NativeBudget *native, 
 uint32_t gr135_capture_target(Gr135Bridge *b, const Gr135NativeBudget *native, void *calculator, const void *shot,
                               void *recipe);
 Gr135CaptureOwner *gr135_capture_owner(Gr135Bridge *b, const Gr135JpegConfig *cfg);
+Gr135Submission *gr135_capture_submission(Gr135Bridge *b, const Gr135JpegConfig *cfg);
 uint32_t gr135_capture_review_shot(Gr135Bridge *b, const void *shot);
 int gr135_capture_restore(Gr135Bridge *b, const Gr135NativeBudget *native, void *recipe, const void *shot,
                           const uint8_t *base);
