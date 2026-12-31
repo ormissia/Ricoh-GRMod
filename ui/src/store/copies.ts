@@ -5,6 +5,7 @@ import { engine, EngineError } from '../engine';
 import { host, sha256Hex } from '../host';
 import type { ParkedEntry } from '../host';
 import { t } from '../i18n';
+import { airDropBundled } from '../airdrop';
 import { filmEdgeLabel } from '../film-edge';
 import { CopySource, State, ask, askOfficial, fail, newFirmwareWarning, set, state, toast } from './core';
 import { gridText, softText } from './features';
@@ -173,6 +174,7 @@ export function describeCopy(summary: FirmwareSummary, s: State = state): string
   if (summary.subjectAf) lines.push(t('subjectAfLine'));
   if (summary.lockProtect) lines.push(t('lockProtectLine'));
   if (summary.afDistance) lines.push(t('afDistanceLine'));
+  if (summary.airDrop) lines.push(t(airDropBundled ? 'airDropBundled' : 'navAirDrop'));
   if (summary.handheldNight) lines.push(t('nightLine'));
   if (summary.theme === 'modern') lines.push(t('themeLine'));
   const videoPlus = !!summary.videoAf && !!summary.movie4k && !!summary.movieSr;   // Video Recording Enhancements; a firmware of an earlier version may hold some of the three
@@ -221,7 +223,7 @@ export async function writeCopy(): Promise<void> {
     const now = await engine.inspect(file.slice());
     if (!now.verified || now.sha256 !== pick.summary.sha256) throw new EngineError('selfcheck-failed', t('copyUnverified'));
     set({ busy: t('writing') });
-    const moved = await firmwareToCard(v, file);
+    const moved = await firmwareToCard(v, file, now.airDrop);
     set({ busy: undefined });
     if (moved !== null) doneToast(v.root, v, moved, firmwareFilename());
   } catch (e) { set({ busy: undefined }); fail(e); }

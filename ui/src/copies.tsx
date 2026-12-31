@@ -69,6 +69,7 @@ function FirmwareLine({ info, builds, lang, name }: { info: CopyInfo | undefined
           {s.subjectAf && <span className="chip tiny" title={t('subjectAfLine')}><b>{t('navSubjectAf')}</b></span>}
           {s.lockProtect && <span className="chip tiny" title={t('lockProtectLine')}><b>{t('navLockProtect')}</b></span>}
           {s.afDistance && <span className="chip tiny" title={t('afDistanceLine')}><b>{t('navAfDistance')}</b></span>}
+          {s.airDrop && <span className="chip tiny"><b>{t('navAirDrop')}</b></span>}
           {s.handheldNight && <span className="chip tiny" title={t('nightLine')}><b>{t('navNight')}</b></span>}
           {s.theme === 'modern' && <span className="chip tiny" title={t('themeLine')}><b>{t('themeModern')}</b></span>}
           {s.videoAf && s.movie4k && s.movieSr && <span className="chip tiny" title={t('videoPlusLine')}><b>{t('navVideoPlus')}</b></span>}

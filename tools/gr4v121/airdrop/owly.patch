@@ -1,0 +1,327 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 1f44417..8930287 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -581,6 +581,12 @@ version = "1.0.18"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+ 
++[[package]]
++name = "jpeg-decoder"
++version = "0.3.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
++
+ [[package]]
+ name = "js-sys"
+ version = "0.3.106"
+@@ -715,6 +721,16 @@ version = "1.70.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+ 
++[[package]]
++name = "openjpeg-sys"
++version = "1.0.12"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "92682cb92e7b01e2c020cf8ec12f3374558924bb24621df1112d8a7c93d419ef"
++dependencies = [
++ "cc",
++ "libc",
++]
++
+ [[package]]
+ name = "ordered-stream"
+ version = "0.2.0"
+@@ -761,7 +777,9 @@ dependencies = [
+  "clap",
+  "futures-util",
+  "getrandom 0.3.4",
++ "jpeg-decoder",
+  "nix",
++ "openjpeg-sys",
+  "owly-airdrop",
+  "owly-awdl",
+  "owly-radio",
+diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/driver/sender.rs
+index 17c610c..3b4cd42 100644
+--- a/crates/owly-airdrop/src/driver/sender.rs
++++ b/crates/owly-airdrop/src/driver/sender.rs
+@@ -131,7 +131,24 @@ impl Sender {
+         let mut transfer = Transfer::new(&self.config, &transfer_id, &offer, body);
+         let mut archive = archive.map(|(file, _)| tokio::fs::File::from_std(file));
+ 
+-        let mut tls = self.connect(addr).await?;
++        // Retry only a failed connection to the selected endpoint. Once an
++        // invitation has been written the user decides whether to resend it.
++        let camera = std::env::var_os("OWLY_PEERS").is_some();
++        let mut tls = if camera {
++            eprintln!("camera connect");
++            let attempt = || timeout(Duration::from_secs(5), self.connect(addr));
++            match attempt().await {
++                Ok(Ok(tls)) => tls,
++                _ => {
++                    eprintln!("camera reconnect");
++                    tokio::time::sleep(Duration::from_millis(300)).await;
++                    attempt().await.map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??
++                }
++            }
++        } else {
++            self.connect(addr).await?
++        };
++        let mut asking = true;
+         let mut buf = vec![0; 16 << 10];
+         let mut timer: Option<Instant> = None;
+         let mut eof = false;
+@@ -140,13 +157,21 @@ impl Sender {
+                 match action {
+                     Action::Transmit(bytes) => {
+                         // Flushed, or tokio-rustls may hold it back.
+-                        if let Err(e) = write(&mut tls, &bytes).await {
++                        if camera {
++                            write(&mut tls, &bytes).await?;
++                            eprintln!(
++                                "camera invited ask={} FileIcon={}",
++                                bytes.len(),
++                                self.config.file_icon.as_ref().map_or(0, Vec::len)
++                            );
++                        } else if let Err(e) = write(&mut tls, &bytes).await {
+                             transfer.receive_eof();
+                             tracing::debug!("write failed: {e}");
+                         }
+                     }
+                     Action::SetTimer(after) => timer = after.map(|d| Instant::now() + d),
+                     Action::Accepted => {
++                        asking = false;
+                         if let Some(events) = &events {
+                             let _ = events.send(Event::Accepted);
+                         }
+@@ -178,6 +203,9 @@ impl Sender {
+                     Ok(n) => transfer.receive(&buf[..n]),
+                 },
+                 () = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => {
++                    if camera && asking {
++                        return Ok(Outcome::Failed("timed out".into()));
++                    }
+                     timer = None;
+                     transfer.timeout();
+                 }
+@@ -288,9 +316,16 @@ pub fn prepare(paths: &[PathBuf], compressor: Compressor) -> io::Result<(Offer,
+         return Err(invalid("nothing to send".into()));
+     }
+ 
++    // Camera JPEGs are already compressed. Keep the receiver's framing and
++    // Content-Length, but store the bytes without searching for matches.
++    let level = if items.iter().all(|(name, _)| sender::uti(name, false) == "public.jpeg") {
++        Compression::none()
++    } else {
++        Compression::fast()
++    };
+     let mut spool = tempfile::tempfile()?;
+     let mut writer = ArchiveWriter {
+-        encoder: Encoder::new(compressor, Compression::fast()),
++        encoder: Encoder::new(compressor, level),
+         out: io::BufWriter::new(&mut spool),
+         ino: 1,
+     };
+diff --git a/crates/owly-airdrop/src/driver/staging.rs b/crates/owly-airdrop/src/driver/staging.rs
+index 6f406d1..95aba35 100644
+--- a/crates/owly-airdrop/src/driver/staging.rs
++++ b/crates/owly-airdrop/src/driver/staging.rs
+@@ -130,7 +130,7 @@ fn move_unique(from: &Path, dest: &Path, name: &str) -> io::Result<PathBuf> {
+     Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free name"))
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_env = "musl")))]
+ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+     use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
+     renameat2(AT_FDCWD, from, AT_FDCWD, to, RenameFlags::RENAME_NOREPLACE).map_err(io::Error::from)
+@@ -138,7 +138,7 @@ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+ 
+ /// Without an atomic no-replace rename, check first. The race is with the
+ /// destination's owner, not with the sender.
+-#[cfg(not(target_os = "linux"))]
++#[cfg(not(all(target_os = "linux", not(target_env = "musl"))))]
+ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+     if std::fs::symlink_metadata(to).is_ok() {
+         return Err(io::ErrorKind::AlreadyExists.into());
+diff --git a/crates/owly-airdrop/src/proto/sender.rs b/crates/owly-airdrop/src/proto/sender.rs
+index d2f990c..1b59ff9 100644
+--- a/crates/owly-airdrop/src/proto/sender.rs
++++ b/crates/owly-airdrop/src/proto/sender.rs
+@@ -72,6 +72,7 @@ pub struct Config {
+     /// The service ID, reused as `SenderID` (MDNS-3).
+     pub sender_id: String,
+     pub bundle_id: String,
++    pub file_icon: Option<Vec<u8>>,
+     pub ask_timeout: Duration,
+ }
+ 
+@@ -82,6 +83,7 @@ impl Config {
+             model_name: "Linux".into(),
+             sender_id: sender_id.into(),
+             bundle_id: "com.apple.finder".into(),
++            file_icon: None,
+             ask_timeout: ASK_TIMEOUT,
+         }
+     }
+@@ -125,7 +127,7 @@ pub fn ask_request(config: &Config, transfer_id: &str, offer: &Offer) -> Vec<u8>
+         sender_id: config.sender_id.clone(),
+         bundle_id: config.bundle_id.clone(),
+         sender_record: None,
+-        file_icon: None,
++        file_icon: config.file_icon.clone(),
+         offer: offer.clone(),
+         described: String::new(),
+     };
+diff --git a/crates/owly-cli/Cargo.toml b/crates/owly-cli/Cargo.toml
+index 045d0d4..c5782c4 100644
+--- a/crates/owly-cli/Cargo.toml
++++ b/crates/owly-cli/Cargo.toml
+@@ -13,6 +13,9 @@ name = "owly"
+ path = "src/main.rs"
+ 
+ [dependencies]
++jpeg-decoder = { version = "0.3.2", default-features = false }
++openjpeg-sys = { version = "=1.0.12", default-features = false }
++tempfile = "3"
+ clap = { version = "4", features = ["derive"] }
+ futures-util = { version = "0.3", default-features = false }
+ getrandom = "0.3"
+diff --git a/crates/owly-cli/src/airdrop.rs b/crates/owly-cli/src/airdrop.rs
+index 5f85186..f3339b2 100644
+--- a/crates/owly-cli/src/airdrop.rs
++++ b/crates/owly-cli/src/airdrop.rs
+@@ -135,7 +135,8 @@ impl On {
+ pub async fn receive(bus: Option<&str>, args: ReceiveArgs) -> Result<ExitCode, String> {
+     let (iface, name) = args.on.resolve().map_err(|e| e.to_string())?;
+     let announce = match Lease::find(bus, &iface.name).await {
+-        Ok(lease) => lease.link.announce,
++        Ok(Lease::Radio { link, .. }) => link.announce,
++        Ok(Lease::Camera(_)) => None,
+         Err(e) => {
+             eprintln!("not announcing as the radio asks: {e}");
+             None
+@@ -167,7 +168,18 @@ pub async fn browse(bus: Option<&str>, args: BrowseArgs) -> Result<ExitCode, Str
+                     if let Err(e) = json::write_event(
+                         &mut io::stdout(),
+                         &JsonEvent::Receiver {
+-                            id: r.instance.clone(),
++                            // mDNS and the radio can list the same peer in either order.
++                            // Preserve its confirmed AWDL endpoint across browse rounds.
++                            id: if matches!(lease, Some(Lease::Camera(_)))
++                                && r.addr.port() == AIRDROP_PORT
++                                && r.flags & SUPPORTS_DVZIP != 0
++                            {
++                                MacAddr::from_link_local(*r.addr.ip())
++                                    .map(|mac| mac.to_string())
++                                    .unwrap_or_else(|| r.instance.clone())
++                            } else {
++                                r.instance.clone()
++                            },
+                             name: r.name.clone(),
+                             address: r.addr.to_string(),
+                         },
+@@ -228,7 +240,12 @@ async fn send_inner(bus: Option<&str>, args: SendArgs) -> io::Result<ExitCode> {
+         _ => return Err(io::Error::other("give either files or --url, not both")),
+     };
+     let _advert = advertise(no_ble).await;
+-    let sender = Sender::new(sender::Config::new(name, random_service_id()?))?;
++    let mut config = sender::Config::new(name, random_service_id()?);
++    if let Some(path) = std::env::var_os("OWLY_PREVIEW") {
++        config.file_icon = crate::preview::icon(std::path::Path::new(&path));
++        eprintln!("FileIcon {} bytes", config.file_icon.as_ref().map_or(0, Vec::len));
++    }
++    let sender = Sender::new(config)?;
+     let target = match mac {
+         Some(mac) => {
+             let addr =
+@@ -319,9 +336,9 @@ impl Interface {
+ }
+ 
+ /// owlyd's lease on the interface we're on, when there's one.
+-struct Lease {
+-    radio: RadioProxy<'static>,
+-    link: LinkInfo,
++enum Lease {
++    Radio { radio: RadioProxy<'static>, link: LinkInfo },
++    Camera(std::path::PathBuf),
+ }
+ 
+ impl Lease {
+@@ -329,6 +346,9 @@ impl Lease {
+     /// leases another interface: on a link no Owly radio set up, such as
+     /// the veth harness, or from an owlyd older than this owly.
+     async fn find(bus: Option<&str>, iface: &str) -> Result<Lease, String> {
++        if let Some(peers) = std::env::var_os("OWLY_PEERS") {
++            return Ok(Lease::Camera(peers.into()));
++        }
+         let conn = api::connect(bus)
+             .await
+             .map_err(|e| format!("owlyd can't be reached ({e})"))?;
+@@ -343,12 +363,19 @@ impl Lease {
+                 link.interface
+             ));
+         }
+-        Ok(Lease { radio, link })
++        Ok(Lease::Radio { radio, link })
+     }
+ 
+     /// The AWDL peers the radio hears now.
+     async fn peers(&self) -> Vec<MacAddr> {
+-        let peers = self.radio.peers().await.unwrap_or_default();
++        let peers = match self {
++            Lease::Camera(path) => {
++                return std::fs::read_to_string(path).unwrap_or_default()
++                    .split(|c: char| c != ':' && !c.is_ascii_hexdigit())
++                    .filter_map(|s| s.parse().ok()).collect();
++            }
++            Lease::Radio { radio, .. } => radio.peers().await.unwrap_or_default(),
++        };
+         peers
+             .iter()
+             .filter_map(|p| p.get("mac")?.downcast_ref::<String>().ok()?.parse().ok())
+@@ -448,7 +475,9 @@ async fn knock(
+     let deadline = tokio::time::Instant::now() + limit;
+     let mut said = false;
+     loop {
+-        let attempt = tokio::time::timeout_at(deadline, sender.discover(addr)).await;
++        // Don't spend the whole discovery budget on a single missed AWDL window.
++        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
++        let attempt = tokio::time::timeout(left.min(Duration::from_secs(3)), sender.discover(addr)).await;
+         match attempt {
+             Ok(Ok(answer)) => return Ok(answer),
+             Ok(Err(e)) if tokio::time::Instant::now() < deadline => {
+@@ -459,6 +488,7 @@ async fn knock(
+                 tokio::time::sleep(Duration::from_millis(500)).await;
+             }
+             Ok(Err(e)) => return Err(e),
++            Err(_) if tokio::time::Instant::now() < deadline => continue,
+             Err(_) => {
+                 return Err(io::Error::new(
+                     io::ErrorKind::TimedOut,
+@@ -651,7 +681,11 @@ async fn browse_receivers(
+             continue;
+         };
+         let addr = SocketAddrV6::new(found.addr, found.port, 0, iface.index);
+-        match sender.discover(addr).await {
++        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
++        let Ok(answer) = tokio::time::timeout(left.min(Duration::from_secs(3)), sender.discover(addr)).await else {
++            continue;
++        };
++        match answer {
+             Ok(Some(receiver)) => {
+                 let listed = Listed {
+                     instance: found.instance,
+diff --git a/crates/owly-cli/src/main.rs b/crates/owly-cli/src/main.rs
+index f8d2150..0f492b6 100644
+--- a/crates/owly-cli/src/main.rs
++++ b/crates/owly-cli/src/main.rs
+@@ -16,6 +16,7 @@
+ //!   the monitor interface of the session that's up. Takes root.
+ 
+ mod airdrop;
++mod preview;
+ mod bluez;
+ mod capture;
+ mod doctor;

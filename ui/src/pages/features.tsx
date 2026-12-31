@@ -4,9 +4,10 @@ import { DropZone, Ico, Segmented, Switch } from '../components';
 import { FirmwareHero } from '../firmware';
 import { FilmBorders } from './film-borders';
 import { t } from '../i18n';
+import { airDropBundled } from '../airdrop';
 import {
   useStore, loadFirmwareFile, gridOffered, hlgPhotoOffered, hlgPhotoOn, setSoft, setDateStamp, setMonoUnlock, setFlashPlus, flashPlusOn, setAdjSlots, adjSlotsOf, setHdr, setHlgPhoto, setExposurePreview, setFilmGrain,
-  setShadowLearn, setBattery, setHandheldNight, setSubjectAf, setLockProtect, setTheme, setAfDistance, setVideoPlus, videoPlusOk, videoPlusOn, setDimLightAf, setMovieExposure, setAwbLearn, setWbPerLook, setCustomsFirst, setLookMenu, setConstantLight, setSensorShift, setDistanceFeet, setBrightAuto, setCustomGrid,
+  setShadowLearn, setBattery, setHandheldNight, setAirDrop, setSubjectAf, setLockProtect, setTheme, setAfDistance, setVideoPlus, videoPlusOk, videoPlusOn, setDimLightAf, setMovieExposure, setAwbLearn, setWbPerLook, setCustomsFirst, setLookMenu, setConstantLight, setSensorShift, setDistanceFeet, setBrightAuto, setCustomGrid,
   filmEdge135Offered, setFilmEdge135,
 } from '../store';
 import { isFirmware } from './files';
@@ -100,6 +101,8 @@ function ExtrasList() {
   const lockOk = useStore((s) => !!s.info?.features.lockProtect);
   const afDist = useStore((s) => s.afDistance);
   const afDistOk = useStore((s) => !!s.info?.features.afDistance);
+  const airDrop = useStore((s) => s.airDrop);
+  const airDropOk = useStore((s) => !!s.info?.features.airDrop);
   const night = useStore((s) => s.handheldNight);
   const nightOk = useStore((s) => !!s.info?.features.handheldNight);
   const theme = useStore((s) => s.theme);
@@ -150,6 +153,7 @@ function ExtrasList() {
       )}
       {safOk && <FeatureCapsule icon={Ico.subject} title={t('navSubjectAf')} sub={t('subjectAfSub')} on={saf} onChange={setSubjectAf} tour="ex-f-saf" />}
       {afDistOk && <FeatureCapsule icon={Ico.afDist} title={t('navAfDistance')} sub={t('afDistanceSub')} on={afDist} onChange={setAfDistance} tour="ex-f-afdist" />}
+      {airDropOk && <FeatureCapsule icon={Ico.send} title={t('navAirDrop')} sub={t(airDropBundled ? 'airDropBundled' : 'airDropSub')} on={airDrop} onChange={setAirDrop} />}
       {nightOk && <FeatureCapsule icon={Ico.night} title={t('navNight')} sub={t('nightSub')} on={night} onChange={setHandheldNight} tour="ex-f-night" />}
       {vplusOk && <FeatureCapsule icon={Ico.movie} title={t('navVideoPlus')} sub={t('videoPlusSub')} on={vplus} onChange={setVideoPlus} tour="ex-f-vplus" />}
       {dimAfOk && <FeatureCapsule icon={Ico.af} title={t('navDimAf')} on={dimAf} onChange={setDimLightAf} tour="ex-f-dimaf" />}

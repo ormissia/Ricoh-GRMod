@@ -5,6 +5,7 @@ import { host, HostError, sha256Hex } from '../host';
 import { upload } from '../host-android';
 import type { Volume } from '../host';
 import { t } from '../i18n';
+import { airDropBundled, airDropPlan } from '../airdrop';
 import { filmEdgeLabel } from '../film-edge';
 import type { Key } from '../i18n';
 import { State, ask, askOfficial, availableSlots, fail, filmCountChoosable, halationAllOffered, newFirmwareWarning, set, state, toast } from './core';
@@ -12,7 +13,7 @@ import { scheduleSave } from './families';
 import { nameProblem } from './slots';
 import { extraSpecs, hasExtraErrors, lookLayoutSpec } from './looks';
 import { menuPictures, menuReady } from './wall';
-import { GR3X_SOFT_FOCUS, adjSlotsOf, batteryOn, brightAutoOf, customGridOf, directFlashOn, exposurePreviewOn, filmGrainOn, flashTtlOn, hdrOn, filmEdge135On, hlgPhotoOn, handheldNightOn, subjectAfOn, lockProtectOn, modernThemeOn, afDistanceOn, videoAfOn, dimLightAfOn, awbLearnOn, wbPerLookOn, customsFirstOn, lookMenuOn, constantLightOn, movieExposureOn, sensorShiftOn, movie4kOn, movieSrOn, distanceFeetOn, monoUnlockOn, shadowLearnOn, softOn } from './features';
+import { GR3X_SOFT_FOCUS, adjSlotsOf, batteryOn, brightAutoOf, customGridOf, directFlashOn, exposurePreviewOn, filmGrainOn, flashTtlOn, hdrOn, filmEdge135On, hlgPhotoOn, handheldNightOn, airDropOn, subjectAfOn, lockProtectOn, modernThemeOn, afDistanceOn, videoAfOn, dimLightAfOn, awbLearnOn, wbPerLookOn, customsFirstOn, lookMenuOn, constantLightOn, movieExposureOn, sensorShiftOn, movie4kOn, movieSrOn, distanceFeetOn, monoUnlockOn, shadowLearnOn, softOn } from './features';
 import { hasRatioErrors, ratioShadeOn, ratioSpecs, toneLabel } from './ratios';
 import { canEject } from './photo';
 import { fmtSize, recordBuild, refreshCopies } from './copies';
@@ -147,9 +148,14 @@ export async function preflightCard(v: Volume, need: number): Promise<boolean> {
 }
 
 /** Turn a card into a firmware card holding `file` (what is in the way, such as a start-up script of GR Mod 0.7's power-off images, is moved aside). Null when the card was refused (the reason is toasted); nothing is moved or written then. */
-export async function firmwareToCard(volume: Volume, file: Uint8Array): Promise<number | null> {
-  if (!(await preflightCard(volume, file.length))) return null;
-  return runPlan(volume.root, card.planFirmwareCard(await listing(volume.root), file, await freshStamp(volume.root), firmwareFilename()));
+export async function firmwareToCard(volume: Volume, file: Uint8Array, airDrop = false): Promise<number | null> {
+  const root = volume.root;
+  const stamp = airDrop && airDropBundled ? await freshStamp(root) : undefined;
+  const assets = stamp ? await airDropPlan(root, stamp) : [];
+  const need = assets.reduce((n, step) => n + (step.op === 'write' ? step.data.length : 0), file.length);
+  if (!(await preflightCard(volume, need))) return null;
+  const firmware = card.planFirmwareCard(await listing(root), file, stamp ?? await freshStamp(root), firmwareFilename());
+  return runPlan(root, [...assets, ...firmware]);
 }
 
 /** The update file name the open firmware's camera looks for (GR IV fwdc248b, GR IIIx fwdc243b, GR III fwdc239b). */
@@ -186,6 +192,7 @@ export async function outputFirmware(dest: Dest, stock = false): Promise<void> {
   const subjectAf = !stock && subjectAfOn();
   const lockProtect = !stock && lockProtectOn();
   const afDistance = !stock && afDistanceOn();
+  const airDrop = !stock && airDropOn();
   const handheldNight = !stock && handheldNightOn();
   const modernTheme = !stock && modernThemeOn();
   const videoAf = !stock && videoAfOn();
@@ -219,7 +226,7 @@ export async function outputFirmware(dest: Dest, stock = false): Promise<void> {
   if (lookMenu && (dateStamp || pictures.length > 0)) { toast(t('lookMenuConflict'), 'error'); return; }
   const films = filmCountChoosable() ? state.filmCount : 0;
   const lookLayout = stock ? undefined : lookLayoutSpec();
-  if (!stock && changes.length === 0 && ratios.length === 0 && !soft && !dateStamp && !monoUnlock && !directFlash && !hdr && !filmEdge135 && !hlgPhoto && !exposurePreview && !filmGrain && !shadowLearn && !battery && !customGrid && !framing && !flashTtl && !handheldNight && !subjectAf && !lockProtect && !modernTheme && !afDistance && !videoAf && !dimLightAf && !awbLearn && !movieExposure && !sensorShift && !movie4k && !movieSr && !distanceFeet && !constantLight && !brightAuto && adjSlots === 5 && extras.length === 0 && pictures.length === 0 && films === 0 && !lookLayout) { toast(t('nothingToDo'), 'info'); return; }
+  if (!stock && changes.length === 0 && ratios.length === 0 && !soft && !dateStamp && !monoUnlock && !directFlash && !hdr && !filmEdge135 && !hlgPhoto && !exposurePreview && !filmGrain && !shadowLearn && !battery && !customGrid && !framing && !flashTtl && !handheldNight && !airDrop && !subjectAf && !lockProtect && !modernTheme && !afDistance && !videoAf && !dimLightAf && !awbLearn && !movieExposure && !sensorShift && !movie4k && !movieSr && !distanceFeet && !constantLight && !brightAuto && adjSlots === 5 && extras.length === 0 && pictures.length === 0 && films === 0 && !lookLayout) { toast(t('nothingToDo'), 'info'); return; }
   const fresh = newFirmwareWarning(sourceInfo);
   // The cannot-go-back warning is a paragraph (the dialog's lines are cut to one line each).
   // GR III / IIIx cannot take a firmware over Wi-Fi (only the GR IV's camera has that interface).
@@ -254,6 +261,7 @@ export async function outputFirmware(dest: Dest, stock = false): Promise<void> {
     if (subjectAf) lines.push(t('navSubjectAf'));
     if (lockProtect) lines.push(t('navLockProtect'));
     if (afDistance) lines.push(t('navAfDistance'));
+    if (airDrop) lines.push(dest.kind === 'card' && airDropBundled ? t('airDropBundled') : t('navAirDrop'));
     if (handheldNight) lines.push(t('navNight'));
     if (modernTheme) lines.push(t('themeLine'));
     // Video Recording Enhancements: the three go together (store/features.ts)
@@ -291,7 +299,7 @@ export async function outputFirmware(dest: Dest, stock = false): Promise<void> {
       set({ busy: t('building') });
       const clarity = soft && sourceInfo.features.softFocus === 'clarity' ? [...GR3X_SOFT_FOCUS] : [];
       const built = await engine.build(changes.map((c) => c.request), ratios, clarity,
-        { ...(brightAuto ? { brightAuto } : {}), adjSoftFocus: soft && sourceInfo.features.softFocus === 'adj', dateStamp, monoUnlock, ...(directFlash ? { directFlash } : {}), ...(ratioShade ? { ratioShade, ratioShadeTone: state.ratioShadeTone } : {}), ...(hdr ? { hdrGainMap: true } : {}), ...(filmEdge135 ? { filmEdge135: true, filmEdge135Stocks, filmEdgeGrOrder } : {}), ...(hlgPhoto ? { hlgPhoto: true } : {}), ...(exposurePreview ? { exposurePreview: true } : {}), ...(shadowLearn ? { shadowLearn: true } : {}), ...(battery ? { batteryPercent: true } : {}), ...(customGrid ? { customGrid } : {}), ...(framing ? { framing } : {}), ...(filmGrain ? { filmGrain: true } : {}), ...(flashTtl ? { flashTtl: true } : {}), ...(subjectAf ? { subjectAf: true } : {}), ...(lockProtect ? { lockProtect: true } : {}), ...(modernTheme ? { theme: 'modern' as const } : {}), ...(afDistance ? { afDistance: true } : {}), ...(handheldNight ? { handheldNight: true } : {}), ...(videoAf ? { videoAf: true } : {}), ...(dimLightAf ? { dimLightAf: true } : {}), ...(awbLearn ? { awbLearn: true } : {}), ...(wbPerLook ? { wbPerLook: true } : {}), ...(customsBeforeFilms ? { customsBeforeFilms: true } : {}), ...(lookMenu ? { liveLayout: true, lookMenu: true } : {}), ...(halationAll ? { halationAll: true } : {}), ...(movieExposure ? { movieExposure: true } : {}), ...(sensorShift ? { sensorShift: true } : {}), ...(movie4k ? { movie4k: true } : {}), ...(movieSr ? { movieSr: true } : {}), ...(distanceFeet ? { distanceFeet: true } : {}), ...(constantLight ? { constantLight: true } : {}), ...(adjSlots > 5 ? { adjSlots } : {}), ...(extras.length ? { extraSlots: extras } : {}), ...(pictures.length ? { shutdownPictures: pictures } : {}),
+        { ...(brightAuto ? { brightAuto } : {}), adjSoftFocus: soft && sourceInfo.features.softFocus === 'adj', dateStamp, monoUnlock, ...(directFlash ? { directFlash } : {}), ...(ratioShade ? { ratioShade, ratioShadeTone: state.ratioShadeTone } : {}), ...(hdr ? { hdrGainMap: true } : {}), ...(filmEdge135 ? { filmEdge135: true, filmEdge135Stocks, filmEdgeGrOrder } : {}), ...(hlgPhoto ? { hlgPhoto: true } : {}), ...(exposurePreview ? { exposurePreview: true } : {}), ...(shadowLearn ? { shadowLearn: true } : {}), ...(battery ? { batteryPercent: true } : {}), ...(customGrid ? { customGrid } : {}), ...(framing ? { framing } : {}), ...(filmGrain ? { filmGrain: true } : {}), ...(flashTtl ? { flashTtl: true } : {}), ...(subjectAf ? { subjectAf: true } : {}), ...(lockProtect ? { lockProtect: true } : {}), ...(modernTheme ? { theme: 'modern' as const } : {}), ...(afDistance ? { afDistance: true } : {}), ...(airDrop ? { airDrop: true } : {}), ...(handheldNight ? { handheldNight: true } : {}), ...(videoAf ? { videoAf: true } : {}), ...(dimLightAf ? { dimLightAf: true } : {}), ...(awbLearn ? { awbLearn: true } : {}), ...(wbPerLook ? { wbPerLook: true } : {}), ...(customsBeforeFilms ? { customsBeforeFilms: true } : {}), ...(lookMenu ? { liveLayout: true, lookMenu: true } : {}), ...(halationAll ? { halationAll: true } : {}), ...(movieExposure ? { movieExposure: true } : {}), ...(sensorShift ? { sensorShift: true } : {}), ...(movie4k ? { movie4k: true } : {}), ...(movieSr ? { movieSr: true } : {}), ...(distanceFeet ? { distanceFeet: true } : {}), ...(constantLight ? { constantLight: true } : {}), ...(adjSlots > 5 ? { adjSlots } : {}), ...(extras.length ? { extraSlots: extras } : {}), ...(pictures.length ? { shutdownPictures: pictures } : {}),
           ...(films ? { filmCount: films } : {}), ...(lookLayout ? { lookLayout } : {}) });
       if (!Object.values(built.checks).every((v) => v === true)) throw new EngineError('selfcheck-failed', 'self-check');
       file = built.file;
@@ -308,7 +316,7 @@ export async function outputFirmware(dest: Dest, stock = false): Promise<void> {
     }
     set({ busy: t('writing') });
     let moved = 0;
-    if (target.volume) { const m = await firmwareToCard(target.volume, file); if (m === null) { set({ busy: undefined }); void refreshVolumes(); return; } moved = m; }
+    if (target.volume) { const m = await firmwareToCard(target.volume, file, airDrop); if (m === null) { set({ busy: undefined }); void refreshVolumes(); return; } moved = m; }
     else await runPlan(target.root, [{ op: 'write', path: [firmwareFilename()], data: file }]);
     set({ busy: undefined });
     doneToast(target.root, target.volume, moved, firmwareFilename());

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
+import { airDropBundle } from './airdrop-bundle';
 import react from '@vitejs/plugin-react';
 import { programOverlays } from '../core/overlays.mjs';
 
@@ -7,13 +8,15 @@ const version = (JSON.parse(readFileSync(new URL('../package.json', import.meta.
 // the phone app's own version (Android versionName, iOS MARKETING_VERSION are kept equal to it)
 const mobileVersion = (JSON.parse(readFileSync(new URL('../mobile/package.json', import.meta.url), 'utf8')) as { version: string }).version;
 
-export default defineConfig(({ mode }) => ({
+export default defineConfig(({ mode, command }) => ({
   base: './',
   plugins: [
     // A later release's program is its base program's files with the release's own on top (core/overlays.mjs).
     // The engine runs in the worker: the worker's own pipeline needs it too (below).
     programOverlays(),
     react(),
+    command === 'build' && mode !== 'android' && process.env.GRMOD_AIRDROP_DIR
+      ? airDropBundle(process.env.GRMOD_AIRDROP_DIR) : false,
     // The Android app (mode "android", built into ../mobile/www) has no shell to give it /host.js.
     // It is drawn edge to edge: the page pads itself by the system bars (styles.css, .app.mobile).
     {

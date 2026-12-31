@@ -89,6 +89,7 @@ export const HDR_SWITCH_BYTE = adr(0x550832a8) + 4 + 0x10a;
 const OP_POST = 1;
 const OP_COUNT = 2;
 const OP_INFO = 3;
+const OP_PLAY_DEFERRED = 38;
 const OP_LIVE_BORDER = 43;
 const OP_LIVE_FIT = 44;
 const OP_LIVE_GATE_INSET = 50;
@@ -426,7 +427,7 @@ export function installHdrGainMap(patch: Patch, diag = false, hlgStyle?: number,
       `mov r3,r1; mov r2,r0; movw r0,#${lo(ctx)}; movt r0,#${hi(ctx)}; mov r1,#4; b #${mod}`, a), 16);
     const liveEntry = (op: number) => patch.append(a => assembleWords(
       `mov r3,r1; mov r2,r0; movw r0,#${lo(ctx)}; movt r0,#${hi(ctx)}; mov r1,#${op}; b #${mod}`, a), 16);
-    return { capture, drawLive: liveEntry(OP_LIVE_BORDER), fitLive: liveEntry(OP_LIVE_FIT),
+    return { capture, pendingPlayback: () => liveEntry(OP_PLAY_DEFERRED), drawLive: liveEntry(OP_LIVE_BORDER), fitLive: liveEntry(OP_LIVE_FIT),
       gateInset: liveEntry(OP_LIVE_GATE_INSET) };
   }
 }

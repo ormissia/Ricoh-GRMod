@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   engine: { open: vi.fn(), reset: vi.fn(), build: vi.fn(), ratio: vi.fn(), inspect: vi.fn(), heartbeat: vi.fn() },
   host: {
     available: true, info: { token: 'test', kind: 'test', version: '9.9.9' },
-    storeGet: vi.fn(), storeSet: vi.fn(), storeDel: vi.fn(), storeList: vi.fn(), pickDirectory: vi.fn(), write: vi.fn(),
+    storeGet: vi.fn(), storeSet: vi.fn(), storeDel: vi.fn(), storeList: vi.fn(), pickDirectory: vi.fn(), write: vi.fn(), read: vi.fn(),
     volumes: vi.fn(), list: vi.fn(), move: vi.fn(), sidecar: vi.fn(), join: (...p) => p.join('/'),
   },
 }));
@@ -39,6 +39,10 @@ beforeEach(async () => {
   mocks.host.list.mockResolvedValue([]); mocks.host.move.mockResolvedValue();
   mocks.host.volumes.mockResolvedValue([card(8 * 1024 * MB)]);
   vi.stubGlobal('document', { hidden: true });
+  vi.stubGlobal('__GRMOD_AIRDROP__', [
+    { name: 'OWLY.BIN', size: 3, sha256: 'test-hash' },
+    { name: 'LICENSE.TXT', size: 2, sha256: 'test-hash' },
+  ]);
   store = await import('../src/store');
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -96,5 +100,56 @@ describe('card preflight', () => {
     expect(mocks.host.write).toHaveBeenCalledTimes(1);
     // the only volume query is the list refresh after the write, never a check before it
     for (const o of mocks.host.volumes.mock.invocationCallOrder) expect(o).toBeGreaterThan(mocks.host.write.mock.invocationCallOrder[0]);
+  });
+});
+
+describe('bundled AirDrop on SD', () => {
+  const firmware = new Uint8Array([8, 9]);
+  const folder = '/card/GRLIFE/AIRDROP';
+  const files = { '/airdrop/OWLY.BIN': [1, 2, 3], '/airdrop/LICENSE.TXT': [4, 5] };
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async path => new Response(new Uint8Array(files[path]))));
+  });
+
+  it('uses the confirmed option for card builds, never for stock or folder exports', async () => {
+    const gr4 = { ...info(), family: 'gr4', version: '1.21', filename: 'fwdc248b.bin', models: ['HDF'],
+      features: { airDrop: true, softFocus: 'adj' } };
+    mocks.engine.open.mockResolvedValue(gr4);
+    await store.adoptFirmware(gr4.filename, gr4.version, firmware);
+    await flush();
+    await store.refreshVolumes();
+    store.setAirDrop(true);
+    await confirmed(store.outputFirmware({ kind: 'card' }));
+    expect(mocks.engine.build.mock.calls.at(-1)[3]).toMatchObject({ airDrop: true });
+    expect(mocks.host.write.mock.calls.map(([p]) => p)).toEqual([
+      folder + '/OWLY.BIN', folder + '/LICENSE.TXT', '/card/fwdc248b.bin',
+    ]);
+    mocks.host.write.mockClear();
+    await confirmed(store.outputFirmware({ kind: 'folder' }));
+    await confirmed(store.outputFirmware({ kind: 'card' }, true));
+    expect(mocks.host.write.mock.calls.map(([p]) => p)).toEqual(['/chosen/fwdc248b.bin', '/card/fwdc248b.bin']);
+  });
+
+  it('skips matching files, parks a changed file and preserves logs', async () => {
+    mocks.host.list.mockImplementation(async path => path === folder ? [
+      { name: 'OWLY.BIN', size: 3 }, { name: 'LICENSE.TXT', size: 1 }, { name: 'AIRLOG.TXT', size: 7 },
+    ] : []);
+    mocks.host.read.mockResolvedValue(new Uint8Array([1, 2, 3]));
+    const v = card(MB + firmware.length + 2);
+    mocks.host.volumes.mockResolvedValue([v]);
+    expect(await store.firmwareToCard(v, firmware, true)).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.host.move).toHaveBeenCalledWith(folder + '/LICENSE.TXT', expect.stringMatching(/GRMOD\/parked-.*\/GRLIFE\/AIRDROP\/LICENSE.TXT$/));
+    expect(mocks.host.write.mock.calls.map(([p]) => p)).toEqual([folder + '/LICENSE.TXT', '/card/fwdc248b.bin']);
+  });
+
+  it('checks total space and verifies all embedded resources before changing the card', async () => {
+    const v = card(MB + firmware.length + 4);
+    mocks.host.volumes.mockResolvedValue([v]);
+    expect(await store.firmwareToCard(v, firmware, true)).toBeNull();
+    fetch.mockResolvedValueOnce(new Response(new Uint8Array(3))).mockResolvedValueOnce(new Response('incomplete'));
+    await expect(store.firmwareToCard(v, firmware, true)).rejects.toThrow();
+    expect(mocks.host.move).not.toHaveBeenCalled();
+    expect(mocks.host.write).not.toHaveBeenCalled();
   });
 });

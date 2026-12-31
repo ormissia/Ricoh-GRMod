@@ -12,7 +12,7 @@ import { toneLabel } from './store/ratios';
  * lists them (store/output.ts) and under the same names. `family` is the open firmware's: the
  * Monochrome unlock is the GR IIIx's "replica" looks there.
  */
-export function featureRows(s: FirmwareSummary, family?: string, showFilmEdge135 = !!s.filmEdge135): { label: string; on: boolean; detail?: string }[] {
+export function featureRows(s: FirmwareSummary, family?: string, showFilmEdge135 = !!s.filmEdge135, showAirDrop = !!s.airDrop): { label: string; on: boolean; detail?: string }[] {
   const bright = s.brightAuto === 'balanced' ? t('brightAutoBalanced') : s.brightAuto ? t('brightAutoBright') : '';
   const videoParts = [s.movie4k ? t('navMovie4k') : '', s.videoAf ? t('navVideoAf') : '', s.movieSr ? t('navMovieSr') : ''].filter((x) => x);
   return [
@@ -23,6 +23,7 @@ export function featureRows(s: FirmwareSummary, family?: string, showFilmEdge135
     { label: t('navFlash'), on: !!s.directFlash },
     { label: t('navHdr'), on: !!s.hdrGainMap },
     ...(showFilmEdge135 ? [{ label: t('navFilmEdge135'), on: !!s.filmEdge135, detail: s.filmEdge135 ? filmEdgeStockOrder(s.filmEdge135Stocks) : undefined }] : []),
+    ...(showAirDrop ? [{ label: t('navAirDrop'), on: !!s.airDrop }] : []),
     { label: t('navPreview'), on: !!s.exposurePreview },
     { label: t('navBattery'), on: !!s.batteryPercent },
     { label: t('navGrid'), on: !!s.customGrid || !!s.framing },
@@ -47,13 +48,13 @@ const none = (): string => t('inspectNone');
 const yesNo = (on: boolean, detail?: string): string => (on ? `${t('inspectYes')}${detail ? ` · ${detail}` : ''}` : t('inspectNo'));
 
 /** One summary as label / value pairs; the same labels for any two summaries, so rows line up. */
-function valueRows(s: FirmwareSummary, lang: LangCode, family: string | undefined, showFilmEdge135: boolean): { label: string; value: string }[] {
+function valueRows(s: FirmwareSummary, lang: LangCode, family: string | undefined, showFilmEdge135: boolean, showAirDrop: boolean): { label: string; value: string }[] {
   const rows = [
     { label: t('inspectKind'), value: `${t(KIND[s.kind])}${s.kind === 'modified' ? ` · ${t('inspectChanged')} ${s.changedBytes}` : ''}` },
     { label: t('inspectVerified'), value: t(s.verified ? 'inspectYes' : 'inspectNo') },
   ];
   if (s.kind === 'unknown') return rows;
-  for (const f of featureRows(s, family, showFilmEdge135)) rows.push({ label: f.label, value: yesNo(f.on, f.detail) });
+  for (const f of featureRows(s, family, showFilmEdge135, showAirDrop)) rows.push({ label: f.label, value: yesNo(f.on, f.detail) });
   rows.push(
     { label: t('inspectRatios'), value: s.ratios.length ? s.ratios.map((r) => `${r.name} (${r.ratio})`).join(' / ') : none() },
     { label: t('inspectExtras'), value: s.extraSlots.length ? s.extraSlots.map((x) => x.name).join(' / ') : none() },
@@ -70,7 +71,8 @@ function valueRows(s: FirmwareSummary, lang: LangCode, family: string | undefine
 /** The two summaries side by side: every label of either, `differs` where the values are not the same ('-' where a side has no such row). */
 export function compareRows(a: FirmwareSummary, b: FirmwareSummary, lang: LangCode, family?: string): CompareRow[] {
   const showFilmEdge135 = !!a.filmEdge135 || !!b.filmEdge135;
-  const ra = valueRows(a, lang, family, showFilmEdge135), rb = valueRows(b, lang, family, showFilmEdge135);
+  const showAirDrop = !!a.airDrop || !!b.airDrop;
+  const ra = valueRows(a, lang, family, showFilmEdge135, showAirDrop), rb = valueRows(b, lang, family, showFilmEdge135, showAirDrop);
   const labels: string[] = [];
   for (const r of [...ra, ...rb]) if (!labels.includes(r.label)) labels.push(r.label);
   return labels.map((label) => {

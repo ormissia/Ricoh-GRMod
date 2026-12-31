@@ -86,7 +86,7 @@ export function movie4kAfSites(): number[] {
 export interface Movie4kAfLayout { ctx: number; code: number; area: number; gateStub: number; startStub: number; cafStub: number; makePosStub: number; pwsaStub: number; errStub: number }
 
 /** The 4K part of the movie AF. `latch`: the 4K latch byte (`movie4k.ts` MOVIE4K_LATCH). Last of the additions (it moves the heap start). */
-export function installMovie4kAf(p: Patch, latch: number): Movie4kAfLayout {
+export function installMovie4kAf(p: Patch, latch: number, filmMenu: boolean): Movie4kAfLayout {
   const a = places();
   // --- what must be the official code (or the 4K latch's call)
   if (p.word(a.phaseMul) !== 0xe3a0600a || p.word(a.phaseMul + 4) !== 0xe00a0296) fail('unexpected words at the phase buffers\' size (mov r6, #0xa; mul sl, r6, r2)');
@@ -111,9 +111,11 @@ export function installMovie4kAf(p: Patch, latch: number): Movie4kAfLayout {
   // --- the RAM
   const hw = p.word(a.heapStart), ht = p.word(a.heapStart + 4);
   const heap = ((movwOf(hw) ?? fail('heap start: not a movw')) | (0x5583 << 16)) >>> 0;
-  if (ht !== movWord(3, 0x5583, true) || (hw >>> 12 & 15) !== 3 || ![0x55839080, 0x55839280, 0x55839300].map(adr).includes(heap)) fail('the heap does not start where it was expected');
+  // finishFilmEdgeSettings reserves one 256-byte slot after the other modules.
+  const starts = [0x55839080, 0x55839280, 0x55839300].map(base => adr(base) + (filmMenu ? 0x100 : 0));
+  if (ht !== movWord(3, 0x5583, true) || (hw >>> 12 & 15) !== 3 || !starts.includes(heap)) fail('the heap does not start where it was expected');
   const fill = p.word(a.zeroFillEnd);
-  if (![0x55839080, 0x55839280, 0x55839300].map(adr).includes(fill)) fail('unexpected end of the start-up zero fill');
+  if (!starts.includes(fill) || (filmMenu && fill !== heap)) fail('unexpected end of the start-up zero fill');
   const area = heap, after = heap + MOVIE4KAF_AREA_BYTES;
   if (hi(after) !== 0x5583) fail('internal: area');
   p.setWord(a.heapStart, movWord(3, lo(after)), '4K movie AF: the heap starts later, the module\'s state before it');

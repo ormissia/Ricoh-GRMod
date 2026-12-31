@@ -209,6 +209,7 @@ export interface ExtensionFeatures {
   afDistance?: boolean;
   /** GR IV 1.20 and 1.21 only (`fw/gr4v120/aspect/handnight.ts`; the engine refuses it on 1.11): Handheld Night. */
   handheldNight?: boolean;
+  airDrop?: boolean;
   /** GR IV 1.20 and 1.21 only (`fw/gr4v120/aspect/uiskin/`; the engine refuses it elsewhere): interface theme Modern. */
   modernTheme?: boolean;
   /** BT.2100 HLG Photo dedicated added Image Control slot (`hlg.ts`; GR IV 1.11, 1.20, 1.21). */
@@ -1097,6 +1098,7 @@ export function installRatios(rtos: Uint8Array, iconbin: Uint8Array, ratios: rea
  * features this is `installRatios`, byte for byte. With features the revision is 3.
  */
 export function installExtensions(rtos: Uint8Array, iconbin: Uint8Array, ratios: readonly RatioEntry[], features: ExtensionFeatures, revision: BuildRevision = BUILD_REVISION, test: TestOptions = {}): AspectResult {
+  if (features.airDrop) fail('bad-edit', 'AirDrop requires GR IV HDF firmware 1.21');
   if (features.filmEdge135) fail('bad-edit', '135 film borders require GR IV HDF firmware 1.21');
   if (features.hlgPhoto !== undefined && typeof features.hlgPhoto !== 'boolean') fail('bad-edit', 'hlgPhoto must be boolean');
   const userSlots = features.extraSlots ?? [];

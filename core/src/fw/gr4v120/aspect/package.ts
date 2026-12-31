@@ -188,7 +188,7 @@ function encodeRecord(specs: readonly RatioSpec[], revision: BuildRevision, feat
   if (features.wbPerLook && totalSlots === 0) fail('internal', 'white balance per look needs added slots');
   if (features.halationAll && totalSlots === 0) fail('internal', 'halation for every look needs added slots');
   const f5 = (features.wbPerLook ? FEATURE5_WB_PER_LOOK : 0) | (features.halationAll ? FEATURE5_HALATION_ALL : 0) | (features.lockProtect ? FEATURE5_LOCK_PROTECT : 0) | (features.afDistance ? FEATURE5_AF_DISTANCE : 0) | (features.handheldNight ? FEATURE5_HANDHELD_NIGHT : 0) | (features.modernTheme ? FEATURE5_MODERN_THEME : 0) | (features.hlgPhoto ? FEATURE5_HLG_PHOTO : 0) | (features.filmEdge135 ? FEATURE5_FILM_EDGE_135 : 0);
-  const f4 = f4own | (f5 ? FEATURE4_MORE : 0);
+  const f4 = f4own | (f5 || features.airDrop ? FEATURE4_MORE : 0);
   if (features.brightAuto || features.hdrGainMap || (features.adjSlots && features.adjSlots > 5) || features.exposurePreview || features.softFocusMenu || features.shadowLearn || features.filmGrain || f3 || f4) {
     if (revision < 3) fail('internal', 'the HDR gain map, ADJ slots, bright Auto, exposure preview, the soft focus line, the learned shadow correction, the film grain and the third and fourth feature bytes need revision 3');
     const adj = features.adjSlots && features.adjSlots > 5 ? features.adjSlots : 0;
@@ -203,7 +203,7 @@ function encodeRecord(specs: readonly RatioSpec[], revision: BuildRevision, feat
       const g = encodeFramingGuides(features.framing);
       bytes.push(g.length & 0xff, g.length >>> 8, ...g);
     }
-    if (f5) bytes.push(f5);
+    if (f4 & FEATURE4_MORE) bytes.push(f5);
     if (features.filmEdge135) {
       const choices = filmEdgeChoices(features.filmEdge135Stocks);
       const order = grBorderChoices(features.filmEdgeGrOrder);
@@ -211,6 +211,8 @@ function encodeRecord(specs: readonly RatioSpec[], revision: BuildRevision, feat
       bytes.push(choices.length | (custom ? FILM_EDGE_GR_ORDER : 0), ...choices);
       if (custom) bytes.push(...order);
     }
+    // Byte five is full. A nonzero trailer after its variable data precedes zero padding.
+    if (features.airDrop) bytes.push(3);
   }
   while (bytes.length % 4) bytes.push(0);
   return Uint8Array.from(bytes);
@@ -361,7 +363,6 @@ function parseRecord(rtos: Uint8Array): ParsedRecord | null {
           if (f4 & FEATURE4_MORE) {
             if (p >= rec.length) return null;
             const f5 = rec[p++];
-            if (f5 === 0) return null;
             if (f5 & FEATURE5_FILM_EDGE_135) {
               if (release !== '1.21' || p >= rec.length) return null;
               const selection = rec[p++];
@@ -378,6 +379,12 @@ function parseRecord(rtos: Uint8Array): ParsedRecord | null {
               p += grCount;
               features.filmEdgeGrOrder = order;
             }
+            if (p < rec.length && rec[p] !== 0) {
+              const radio = rec[p++];
+              if (release !== '1.21' || radio !== 3) return null;
+              features.airDrop = true;
+            }
+            if (!f5 && !features.airDrop) return null;
             if (f5 & FEATURE5_HLG_PHOTO) features.hlgPhoto = true;
             const totalSlots = extraSlots + (features.hlgPhoto ? 1 : 0);
             if ((f5 & FEATURE5_HALATION_ALL) && totalSlots === 0) return null;
@@ -395,7 +402,7 @@ function parseRecord(rtos: Uint8Array): ParsedRecord | null {
       }
     }
     if (extraSlots + (features.hlgPhoto ? 1 : 0) > MAX_EXTRA_SLOTS) return null;
-    if (count === 0 && !features.adjSoftFocus && !features.dateStamp && !features.monoUnlock && !features.guard && extraSlots === 0 && shutdownPictures === 0 && !features.lookLayout && !features.directFlash && !features.hdrGainMap && !features.filmEdge135 && !features.adjSlots && !features.exposurePreview && !features.brightAuto && !features.batteryPercent && !features.customGrid && !features.framing && !features.shadowLearn && !features.filmGrain && !features.flashTtl && !features.videoAf && !features.awbLearn && !features.movieExposure && !features.sensorShift && !features.movie4k && !features.movieSr && !features.constantLight && !features.distanceFeet && !features.wbPerLook && !features.halationAll && !features.subjectAf && !features.lockProtect && !features.modernTheme && !features.afDistance && !features.handheldNight && !features.hlgPhoto) return null;
+    if (count === 0 && !features.adjSoftFocus && !features.dateStamp && !features.monoUnlock && !features.guard && extraSlots === 0 && shutdownPictures === 0 && !features.lookLayout && !features.directFlash && !features.hdrGainMap && !features.filmEdge135 && !features.adjSlots && !features.exposurePreview && !features.brightAuto && !features.batteryPercent && !features.customGrid && !features.framing && !features.shadowLearn && !features.filmGrain && !features.flashTtl && !features.videoAf && !features.awbLearn && !features.movieExposure && !features.sensorShift && !features.movie4k && !features.movieSr && !features.constantLight && !features.distanceFeet && !features.wbPerLook && !features.halationAll && !features.subjectAf && !features.lockProtect && !features.modernTheme && !features.afDistance && !features.handheldNight && !features.airDrop && !features.hlgPhoto) return null;
   }
   for (; p < rec.length; p++) if (rec[p] !== 0) return null;
   return { specs: out, features, extraSlots, shutdownPictures };

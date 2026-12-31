@@ -193,6 +193,14 @@ describe('the features 0.9.2 reports all show', () => {
     expect(compare.featureRows(sum({ monoUnlock: true }), 'gr3x').find((r) => r.on).label).toBe(i18n.t('gr3xReplicaTitle'));
   });
 
+  it('shows AirDrop in the inspection and compares it to the original', () => {
+    const label = i18n.t('navAirDrop'), modified = sum({ airDrop: true });
+    expect(compare.featureRows(modified, 'gr4')).toContainEqual({ label, on: true });
+    expect(compare.compareRows(sum(), modified, 'en', 'gr4')).toContainEqual({
+      label, a: i18n.t('inspectNo'), b: i18n.t('inspectYes'), differs: true,
+    });
+  });
+
   it('shows the film stock order and distinguishes two menus containing the same stocks', () => {
     const stocks = ['ilford_hp5_plus_400', 'kodak_portra_400'];
     const label = i18n.t('navFilmEdge135'), detail = 'Ilford HP5 Plus 400 → Kodak Portra 400';
